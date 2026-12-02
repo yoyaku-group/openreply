@@ -10,3 +10,11 @@
 -- campaign routes always write it from now on.
 
 ALTER TABLE "TrackedLink" ADD COLUMN "position" INTEGER;
+
+-- One row per button slot: two concurrent edits that both try to add the same
+-- missing slot can no longer both succeed, so a campaign never ends up with
+-- two links claiming one button (the extra row would otherwise be sent as a
+-- surplus button the campaign never showed). NULLs are unaffected — PostgreSQL
+-- treats them as distinct, so legacy rows keep coexisting exactly as they do.
+CREATE UNIQUE INDEX "TrackedLink_automationId_position_key"
+  ON "TrackedLink" ("automationId", "position");

@@ -402,7 +402,10 @@ model TrackedLink {
 
   @@index([workspaceId])
   @@index([automationId])
-  @@index([automationId, position])
+  /// One row per button slot. Two concurrent edits that both add the same
+  /// missing slot cannot both win. Nulls are distinct in PostgreSQL, so rows
+  /// written before the column existed keep coexisting.
+  @@unique([automationId, position])
 }
 
 model LinkClick {

@@ -110,19 +110,14 @@ async function main() {
   // the lowest slot still free, in creation order — the same rule the app
   // applies (lib/automations/links.ts), so a campaign that has a legacy link
   // AND a newly added one keeps the legacy link where it always was.
-  const rawLinks = pg(`SELECT COALESCE("label",''), "destinationUrl", ` +
-    `COALESCE("position"::text,'') AS pos FROM "TrackedLink" ` +
-    `WHERE "automationId"='${AUTOMATION_ID}' ` +
-    `ORDER BY "createdAt" ASC`)
-    .split('\n').filter(Boolean)
-    .map(row => {
-      const [label, destinationUrl, pos] = row.split('|');
-      return {
-        label,
-        destinationUrl,
-        position: pos === '' ? null : parseInt(pos, 10),
-      };
-    });
+  //
+  // Read as ONE json_agg row, never as delimited columns: a button label is
+  // free text the operator types, so a label containing the delimiter would
+  // shift every field and silently drop the link from a live send.
+  const rawLinks = JSON.parse(pg(`SELECT COALESCE(json_agg(` +
+    `json_build_object('label', "label", 'destinationUrl', "destinationUrl", ` +
+    `'position', "position") ORDER BY "createdAt" ASC), '[]'::json) FROM "TrackedLink" ` +
+    `WHERE "automationId"='${AUTOMATION_ID}'`));
   const slots = [];
   for (const link of rawLinks) {
     if (link.position !== null && !slots[link.position]) {
@@ -136,7 +131,7 @@ async function main() {
     if (free >= 3) break;
     slots[free] = link;
   }
-  const linkRows = slots.filter(Boolean);
+  const linkRows = slots.filter(Boolean).slice(0, 3);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);

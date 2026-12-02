@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { Prisma } from "@/app/generated/prisma/client";
+import { Prisma } from "@/app/generated/prisma/client";
 import {
   createAutomationSchema,
   updateAutomationSchema,
@@ -1559,23 +1559,51 @@ export async function PATCH(request: NextRequest) {
         continue;
       }
 
-      const created = await prisma.trackedLink.create({
-        data: {
-          workspaceId,
-          automationId,
-          slug: generateTrackedLinkSlug(),
-          label: slot.primary
-            ? "Primary campaign link"
-            : linkSlotLabel(slot.label),
-          destinationUrl,
-          position: slot.position,
-        },
-      });
+      // The unique index on (automationId, position) makes this the loser of a
+      // race when a concurrent edit claimed the same slot first. Answer with a
+      // conflict so the dashboard can reload, rather than a 500 or two links
+      // sharing one button.
+      const created = await prisma.trackedLink
+        .create({
+          data: {
+            workspaceId,
+            automationId,
+            slug: generateTrackedLinkSlug(),
+            label: slot.primary
+              ? "Primary campaign link"
+              : linkSlotLabel(slot.label),
+            destinationUrl,
+            position: slot.position,
+          },
+        })
+        .catch((error: unknown) => {
+          if (isUniqueViolation(error)) return null;
+          throw error;
+        });
+      if (!created) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "LINK_SLOT_CONFLICT",
+            error:
+              "This campaign's buttons were changed by another edit at the same time. Reload the campaign and try again.",
+          },
+          { status: 409 },
+        );
+      }
       resolved.set(slot.position, created);
     }
   }
 
   return NextResponse.json({ success: true, data: updated });
+}
+
+/** A unique-constraint refusal, as Prisma reports it. */
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  );
 }
 
 export async function DELETE(request: NextRequest) {

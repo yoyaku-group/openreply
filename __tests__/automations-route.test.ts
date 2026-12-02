@@ -57,6 +57,7 @@ vi.mock("@/lib/meta/capabilities", async (importOriginal) => {
 
 import { PATCH, POST } from "@/app/api/automations/route";
 import { InstagramCapabilityBlockedError } from "@/lib/meta/capabilities";
+import { Prisma } from "@/app/generated/prisma/client";
 
 function request(body: Record<string, unknown>) {
   return new Request("http://localhost/api/automations", {
@@ -135,6 +136,7 @@ beforeEach(() => {
   }));
   // Link-slot resolution reads the campaign's links; nothing by default.
   mockPrisma.trackedLink.findMany.mockResolvedValue([]);
+  mockPrisma.trackedLink.create.mockResolvedValue({ id: "link_created" });
   mockPrisma.$executeRaw.mockResolvedValue(0);
   // Catalogue conflict checks run as normalized-SQL queries; no conflicts by
   // default, individual tests override per call.
@@ -1230,6 +1232,33 @@ describe("PATCH /api/automations link slots", () => {
       },
     });
     expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when a concurrent edit already claimed the slot", async () => {
+    // The unique index on (automationId, position) is what refuses the second
+    // writer; the route must turn that into a reloadable conflict, never a
+    // 500 and never two links sharing one button.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks.slice(0, 2));
+    mockPrisma.trackedLink.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("unique constraint", {
+        code: "P2002",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(payload.code).toBe("LINK_SLOT_CONFLICT");
   });
 
   it("writes exactly today's primary update when no third link is supplied", async () => {
