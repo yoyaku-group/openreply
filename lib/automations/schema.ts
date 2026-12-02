@@ -81,6 +81,13 @@ export const createAutomationSchema = z.object({
     .optional()
     .nullable(),
   secondaryButtonLabel: z.string().max(20).optional().nullable(),
+  // Optional third tracked link / DM button. Same contract as the second one,
+  // and Meta's button template has no room for a fourth.
+  thirdDestinationUrl: z
+    .union([z.string().url(), z.literal("")])
+    .optional()
+    .nullable(),
+  thirdButtonLabel: z.string().max(20).optional().nullable(),
   isActive: z.boolean().optional().default(true),
   wholeWordMatch: z.boolean().optional().default(true),
 });
@@ -124,6 +131,12 @@ export const updateAutomationSchema = z.object({
     .optional()
     .nullable(),
   secondaryButtonLabel: z.string().max(20).optional().nullable(),
+  // And for the optional third tracked link / DM button.
+  thirdDestinationUrl: z
+    .union([z.string().url(), z.literal("")])
+    .optional()
+    .nullable(),
+  thirdButtonLabel: z.string().max(20).optional().nullable(),
 });
 
 export type TriggerType = z.infer<typeof triggerTypeSchema>;

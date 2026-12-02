@@ -5,6 +5,12 @@ import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import { generateReportShareSlug } from "@/lib/reports/share";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { withDmUtm } from "@/lib/tracking/utm";
+import { linkSlotLabel } from "@/lib/automations/links";
+
+/** An imported link column is used only when it looks like a web URL. */
+function httpUrl(value: string | null | undefined): string | null {
+  return value && /^https?:\/\//i.test(value) ? value : null;
+}
 import {
   canManageCampaigns,
   getCurrentWorkspaceContext,
@@ -20,6 +26,11 @@ const campaignSchema = z.object({
   goal: z.string().max(120).optional().nullable(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   trackedUrl: z.string().optional().nullable(),
+  // Optional extra DM buttons, imported exactly like the first link.
+  secondaryUrl: z.string().optional().nullable(),
+  secondaryButtonLabel: z.string().max(20).optional().nullable(),
+  thirdUrl: z.string().optional().nullable(),
+  thirdButtonLabel: z.string().max(20).optional().nullable(),
   wholeWordMatch: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true),
 });
@@ -81,10 +92,7 @@ export async function POST(request: NextRequest) {
       continue;
     }
 
-    const validTrackedUrl =
-      campaign.trackedUrl && /^https?:\/\//i.test(campaign.trackedUrl)
-        ? campaign.trackedUrl
-        : null;
+    const validTrackedUrl = httpUrl(campaign.trackedUrl);
     // An empty keyword column means any comment, so every imported row without
     // a word lands on the same rule the builder now defaults to.
     const matchAnyWord = campaign.keywords.length === 0;
@@ -94,6 +102,33 @@ export async function POST(request: NextRequest) {
         ? "Imported: any comment"
         : `Imported: ${campaign.keywords[0]}`);
     const publicReply = (campaign.publicReplyMessage ?? "").trim();
+    // Imported rows carry no catalogue reference, so the UTM campaign is a
+    // slug of the row name — the same tag every imported link gets.
+    const secondaryUrl = httpUrl(campaign.secondaryUrl);
+    const thirdUrl = httpUrl(campaign.thirdUrl);
+    const linkCreates = [
+      validTrackedUrl && {
+        workspaceId: context.workspaceId,
+        slug: generateTrackedLinkSlug(),
+        label: "Primary campaign link",
+        destinationUrl: withDmUtm(validTrackedUrl, name),
+        position: 0,
+      },
+      secondaryUrl && {
+        workspaceId: context.workspaceId,
+        slug: generateTrackedLinkSlug(),
+        label: linkSlotLabel(campaign.secondaryButtonLabel),
+        destinationUrl: withDmUtm(secondaryUrl, name),
+        position: 1,
+      },
+      thirdUrl && {
+        workspaceId: context.workspaceId,
+        slug: generateTrackedLinkSlug(),
+        label: linkSlotLabel(campaign.thirdButtonLabel),
+        destinationUrl: withDmUtm(thirdUrl, name),
+        position: 2,
+      },
+    ].filter(<T>(link: T | null | undefined): link is T => Boolean(link));
 
     await prisma.automation.create({
       data: {
@@ -111,19 +146,8 @@ export async function POST(request: NextRequest) {
         workspaceId: context.workspaceId,
         instagramAccountId: account.id,
         reportShareSlug: generateReportShareSlug(),
-        ...(validTrackedUrl
-          ? {
-              trackedLinks: {
-                create: {
-                  workspaceId: context.workspaceId,
-                  slug: generateTrackedLinkSlug(),
-                  label: "Primary campaign link",
-                  // Imported rows carry no catalogue reference, so the UTM
-                  // campaign is a slug of the row name.
-                  destinationUrl: withDmUtm(validTrackedUrl, name),
-                },
-              },
-            }
+        ...(linkCreates.length > 0
+          ? { trackedLinks: { create: linkCreates } }
           : {}),
       },
     });

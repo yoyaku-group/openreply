@@ -48,7 +48,12 @@ interface Campaign {
   instagramAccount: { username: string };
   source?: string | null;
   lifecycle?: string | null;
-  trackedLinks?: { destinationUrl: string; label?: string | null }[];
+  trackedLinks?: {
+    destinationUrl: string;
+    label?: string | null;
+    position?: number | null;
+    createdAt?: string;
+  }[];
   analytics: {
     sent: number;
     skipped: number;
@@ -162,8 +167,12 @@ export default function CampaignDetailPage() {
       : campaign.publicReplyMessage
         ? [campaign.publicReplyMessage]
         : [];
-  const hasLink = Boolean(campaign.trackedLinks?.[0]?.destinationUrl);
-  const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
+  // GET /api/automations returns the links in button order (primary first),
+  // so index 0/1/2 are the primary, secondary and third button.
+  const orderedLinks = campaign.trackedLinks ?? [];
+  const hasLink = Boolean(orderedLinks[0]?.destinationUrl);
+  const hasSecondLink = Boolean(orderedLinks[1]?.destinationUrl);
+  const hasThirdLink = Boolean(orderedLinks[2]?.destinationUrl);
   const status = campaignStatus(campaign);
   const catalogueDisplay = displayCatnoTag(campaign.catnoTag);
 
@@ -283,9 +292,10 @@ export default function CampaignDetailPage() {
             <FieldBox>{campaign.linkButtonLabel || "Open link"}</FieldBox>
           )}
           {hasSecondLink && (
-            <FieldBox>
-              {campaign.trackedLinks?.[1]?.label || "Open link"}
-            </FieldBox>
+            <FieldBox>{orderedLinks[1]?.label || "Open link"}</FieldBox>
+          )}
+          {hasThirdLink && (
+            <FieldBox>{orderedLinks[2]?.label || "Open link"}</FieldBox>
           )}
         </Summary>
       </div>
@@ -364,9 +374,9 @@ export default function CampaignDetailPage() {
             hasLink={hasLink}
             linkButtonLabel={campaign.linkButtonLabel ?? "Open link"}
             hasSecondLink={hasSecondLink}
-            secondLinkButtonLabel={
-              campaign.trackedLinks?.[1]?.label ?? "Open link"
-            }
+            secondLinkButtonLabel={orderedLinks[1]?.label ?? "Open link"}
+            hasThirdLink={hasThirdLink}
+            thirdLinkButtonLabel={orderedLinks[2]?.label ?? "Open link"}
             requireFollow={campaign.requireFollow}
             followPromptMessage={campaign.followPromptMessage ?? ""}
             followPromptButtonLabel={

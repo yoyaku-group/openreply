@@ -76,6 +76,8 @@ export function buildAssistantPayload(input: AssistantPayloadInput) {
     linkButtonLabel: input.copy.linkButton,
     secondaryDestinationUrl: "",
     secondaryButtonLabel: "",
+    thirdDestinationUrl: "",
+    thirdButtonLabel: "",
     requireFollow: false,
     followPromptMessage: "",
     followPromptButtonLabel: "",

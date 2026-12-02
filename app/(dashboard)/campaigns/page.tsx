@@ -60,6 +60,8 @@ interface Campaign {
     label: string | null;
     destinationUrl: string;
     trackedUrl: string;
+    position: number | null;
+    createdAt: string;
     _count: { clicks: number };
   }>;
   analytics: {
@@ -287,6 +289,8 @@ export default function CampaignsPage() {
           trackedDestinationUrl: auto.trackedLinks[0]?.destinationUrl ?? "",
           secondaryDestinationUrl: auto.trackedLinks[1]?.destinationUrl ?? "",
           secondaryButtonLabel: auto.trackedLinks[1]?.label ?? "Open link",
+          thirdDestinationUrl: auto.trackedLinks[2]?.destinationUrl ?? "",
+          thirdButtonLabel: auto.trackedLinks[2]?.label ?? "Open link",
           requireFollow: auto.requireFollow,
           followPromptMessage: auto.followPromptMessage,
           followPromptButtonLabel: auto.followPromptButtonLabel,
@@ -522,7 +526,7 @@ export default function CampaignsPage() {
                   )}
                   {auto.trackedLinks.length >= 2 && (
                     <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
-                      2 links
+                      {auto.trackedLinks.length} links
                     </span>
                   )}
                 </div>

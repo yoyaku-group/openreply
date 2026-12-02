@@ -14,9 +14,9 @@ import AccountSelect, { type AccountOption } from "@/components/account-select";
 import { parseCsv } from "@/lib/utils/csv";
 import { IMPORT_QUEUE_KEY, IMPORT_ACCOUNT_KEY } from "@/lib/import-queue";
 
-const SAMPLE = `keywords,dm_message,public_reply,tracked_url,opening_dm,opening_dm_button
-"","here it is: {link}","sent. check dms","https://events.ycombinator.com/startup-school-2026","hey! click below for the referral","send link"
-"","grab it here: {link}","dmed u",,,`;
+const SAMPLE = `keywords,dm_message,public_reply,tracked_url,secondary_url,secondary_button,third_url,third_button,opening_dm,opening_dm_button
+"","here it is: {link}","sent. check dms","https://events.ycombinator.com/startup-school-2026","https://events.ycombinator.com/pass-it-on","offer a ticket","https://events.ycombinator.com/schedule","browse the day","hey! click below for the referral","send link"
+"","grab it here: {link}","dmed u",,,,,,,`;
 
 export default function ImportCampaignsPage() {
   const router = useRouter();
@@ -65,6 +65,10 @@ export default function ImportCampaignsPage() {
         dmMessage,
         publicReply: (r.public_reply ?? "").trim(),
         trackedUrl: (r.tracked_url ?? "").trim(),
+        secondaryUrl: (r.secondary_url ?? "").trim(),
+        secondaryButtonLabel: (r.secondary_button ?? "").trim(),
+        thirdUrl: (r.third_url ?? "").trim(),
+        thirdButtonLabel: (r.third_button ?? "").trim(),
         openingDmMessage: (r.opening_dm ?? "").trim(),
         openingDmButtonLabel: (r.opening_dm_button ?? "").trim(),
       });
@@ -95,6 +99,10 @@ export default function ImportCampaignsPage() {
           <code className="text-accent">keywords</code>,{" "}
           <code className="text-accent">public_reply</code>,{" "}
           <code className="text-accent">tracked_url</code>,{" "}
+          <code className="text-accent">secondary_url</code>,{" "}
+          <code className="text-accent">secondary_button</code>,{" "}
+          <code className="text-accent">third_url</code>,{" "}
+          <code className="text-accent">third_button</code>,{" "}
           <code className="text-accent">opening_dm</code>,{" "}
           <code className="text-accent">opening_dm_button</code>. Leave{" "}
           <code className="text-accent">keywords</code> empty and every comment

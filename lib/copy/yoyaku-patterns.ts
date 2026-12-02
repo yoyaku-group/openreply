@@ -29,6 +29,8 @@ export interface CampaignCopy {
   trackedDestinationUrl: string;
   secondaryDestinationUrl?: string;
   secondaryButtonLabel?: string;
+  thirdDestinationUrl?: string;
+  thirdButtonLabel?: string;
 }
 
 /**

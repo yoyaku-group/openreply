@@ -105,11 +105,32 @@ async function main() {
   const accessTokenEnc = pg(`SELECT i."accessToken" FROM "InstagramAccount" i ` +
     `JOIN "Automation" a ON a."instagramAccountId"=i.id WHERE a.id='${AUTOMATION_ID}'`);
   const dmMessage = pg(`SELECT "dmMessage" FROM "Automation" WHERE id='${AUTOMATION_ID}'`);
-  const destinationUrl = pg(`SELECT "destinationUrl" FROM "TrackedLink" WHERE "automationId"='${AUTOMATION_ID}' ORDER BY "createdAt" DESC LIMIT 1`);
+  // Every button slot in send order: primary (0), secondary (1), third (2).
+  // `position` is NULL on links written before the column existed; those sort
+  // by creation, which is the order this script knew when it shipped one link.
+  const linkRows = pg(`SELECT COALESCE("label",''), "destinationUrl", ` +
+    `COALESCE("position"::text,'') AS pos FROM "TrackedLink" ` +
+    `WHERE "automationId"='${AUTOMATION_ID}' ` +
+    `ORDER BY "position" ASC NULLS LAST, "createdAt" ASC`)
+    .split('\n').filter(Boolean)
+    .map((row, index) => {
+      const [label, destinationUrl, pos] = row.split('|');
+      return {
+        label,
+        destinationUrl,
+        position: pos === '' ? index : parseInt(pos, 10),
+      };
+    })
+    .sort((a, b) => a.position - b.position)
+    .slice(0, 3);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);
-  console.log(`Link button: ${linkButtonLabel || '(none)'} → ${destinationUrl || '(no tracked link)'}`);
+  if (linkRows.length === 0) console.log('Link buttons: (no tracked link)');
+  linkRows.forEach((link, index) => {
+    const title = index === 0 ? linkButtonLabel : link.label;
+    console.log(`Link button ${index + 1}: ${title || '(no label)'} → ${link.destinationUrl}`);
+  });
 
   const token = decryptToken(accessTokenEnc, env.ENCRYPTION_KEY);
 
@@ -167,10 +188,14 @@ async function main() {
   const realSend = sendMode || canary !== null;
   console.log(`Will ${realSend ? 'SEND' : 'preview'}: ${toSend.length} DM(s)\n`);
 
-  const buttons = [];
-  if (destinationUrl && linkButtonLabel) {
-    buttons.push({ type: 'web_url', title: linkButtonLabel.slice(0, 20), url: destinationUrl });
-  }
+  // One web_url button per link slot, in campaign order. Meta caps a button
+  // template at 3 buttons and each title at 20 characters. A campaign with a
+  // single link keeps sending exactly the one button it sends today.
+  const buttons = linkRows.slice(0, 3).map((link, index) => ({
+    type: 'web_url',
+    title: ((index === 0 ? linkButtonLabel : link.label) || 'Open link').slice(0, 20),
+    url: link.destinationUrl,
+  }));
 
   let sent = 0, failed = 0;
   for (const t of toSend) {

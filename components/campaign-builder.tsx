@@ -20,6 +20,7 @@ import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import { displayCatnoTag, parseCatnoTag } from "@/lib/automations/catalogue";
+import { orderTrackedLinks } from "@/lib/automations/links";
 import {
   campaignStatus,
   campaignStatusClass,
@@ -67,7 +68,11 @@ interface LoadedCampaign {
   instagramAccountId: string;
   source?: string | null;
   lifecycle?: string | null;
-  trackedLinks?: { destinationUrl: string; label?: string | null }[];
+  trackedLinks?: {
+    destinationUrl: string;
+    label?: string | null;
+    position?: number | null;
+  }[];
 }
 
 interface CampaignBuilderProps {
@@ -196,6 +201,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [secondLinkOpen, setSecondLinkOpen] = useState(false);
   const [secondaryDestinationUrl, setSecondaryDestinationUrl] = useState("");
   const [secondaryButtonLabel, setSecondaryButtonLabel] = useState("Open link");
+  const [thirdLinkOpen, setThirdLinkOpen] = useState(false);
+  const [thirdDestinationUrl, setThirdDestinationUrl] = useState("");
+  const [thirdButtonLabel, setThirdButtonLabel] = useState("Open link");
   const [requireFollow, setRequireFollow] = useState(false);
   const [followPromptMessage, setFollowPromptMessage] = useState("");
   const [followPromptButtonLabel, setFollowPromptButtonLabel] =
@@ -336,10 +344,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
         setTrackedDestinationUrl(link);
         setLinkOpen(Boolean(link));
-        const secondLink = c.trackedLinks?.[1];
+        const orderedLinks = orderTrackedLinks(c.trackedLinks ?? []);
+        const secondLink = orderedLinks[1];
         setSecondaryDestinationUrl(secondLink?.destinationUrl ?? "");
         setSecondaryButtonLabel(secondLink?.label ?? "Open link");
         setSecondLinkOpen(Boolean(secondLink?.destinationUrl));
+        const thirdLink = orderedLinks[2];
+        setThirdDestinationUrl(thirdLink?.destinationUrl ?? "");
+        setThirdButtonLabel(thirdLink?.label ?? "Open link");
+        setThirdLinkOpen(Boolean(thirdLink?.destinationUrl));
         setRequireFollow(c.requireFollow ?? false);
         setFollowPromptMessage(c.followPromptMessage ?? "");
         setFollowPromptButtonLabel(
@@ -403,6 +416,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     const link = row.trackedUrl ?? "";
     setTrackedDestinationUrl(link);
     setLinkOpen(Boolean(link));
+    const second = row.secondaryUrl ?? "";
+    setSecondaryDestinationUrl(second);
+    setSecondaryButtonLabel(row.secondaryButtonLabel || "Open link");
+    setSecondLinkOpen(Boolean(second));
+    const third = row.thirdUrl ?? "";
+    setThirdDestinationUrl(third);
+    setThirdButtonLabel(row.thirdButtonLabel || "Open link");
+    setThirdLinkOpen(Boolean(third));
     setError(null);
   }
 
@@ -512,8 +533,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         : [],
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
+      // The second link keeps exactly the payload it always sent: an emptied
+      // field removes the link, so a campaign with two links is unchanged.
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
       secondaryButtonLabel: secondaryButtonLabel.trim() || "Open link",
+      // The third link follows the same rule. Its panel only exists once it
+      // has been opened, so an untouched campaign never creates one.
+      thirdDestinationUrl: thirdDestinationUrl.trim() || "",
+      thirdButtonLabel: thirdButtonLabel.trim() || "Open link",
       requireFollow: triggerType === "COMMENT" && requireFollow,
       followPromptMessage:
         triggerType === "COMMENT" && requireFollow
@@ -1155,6 +1182,31 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                       maxLength={20}
                       className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                     />
+                    {thirdLinkOpen ? (
+                      <div className="space-y-2 border-t border-border pt-2">
+                        <input
+                          value={thirdDestinationUrl}
+                          onChange={(e) => setThirdDestinationUrl(e.target.value)}
+                          placeholder="https://yourlink.com/third"
+                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                        />
+                        <input
+                          value={thirdButtonLabel}
+                          onChange={(e) => setThirdButtonLabel(e.target.value)}
+                          placeholder="Third button label"
+                          maxLength={20}
+                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setThirdLinkOpen(true)}
+                        className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
+                      >
+                        + Add A Third Link
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <button
@@ -1237,6 +1289,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               secondLinkOpen && Boolean(secondaryDestinationUrl.trim())
             }
             secondLinkButtonLabel={secondaryButtonLabel || "Open link"}
+            hasThirdLink={thirdLinkOpen && Boolean(thirdDestinationUrl.trim())}
+            thirdLinkButtonLabel={thirdButtonLabel || "Open link"}
             requireFollow={triggerType === "COMMENT" && requireFollow}
             followPromptMessage={followPromptMessage}
             followPromptButtonLabel={followPromptButtonLabel || "i'm following"}

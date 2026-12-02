@@ -389,6 +389,10 @@ model TrackedLink {
   slug           String   @unique
   label          String?
   destinationUrl String
+  /// Which DM button this link fills: 0 primary, 1 secondary, 2 third. Null is
+  /// a row written before the column existed; it is read as the link's
+  /// `createdAt` rank, so legacy campaigns keep their button order.
+  position       Int?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -398,6 +402,7 @@ model TrackedLink {
 
   @@index([workspaceId])
   @@index([automationId])
+  @@index([automationId, position])
 }
 
 model LinkClick {

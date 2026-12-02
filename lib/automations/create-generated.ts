@@ -12,6 +12,7 @@ import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { withDmUtm } from "@/lib/tracking/utm";
 import { generateReportShareSlug } from "@/lib/reports/share";
 import { normalizeCatnoTag, parseCatnoTag } from "@/lib/automations/catalogue";
+import { linkSlotLabel } from "@/lib/automations/links";
 import type { CampaignCopy } from "@/lib/copy/yoyaku-patterns";
 
 export interface GeneratedCampaignInput {
@@ -67,14 +68,25 @@ export async function createGeneratedCampaign(input: GeneratedCampaignInput) {
       slug: generateTrackedLinkSlug(),
       label: "Primary campaign link",
       destinationUrl: withDmUtm(copy.trackedDestinationUrl, dmUtmCampaign),
+      position: 0,
     },
   ];
   if (copy.secondaryDestinationUrl) {
     linkCreates.push({
       workspaceId,
       slug: generateTrackedLinkSlug(),
-      label: copy.secondaryButtonLabel ?? "Open link",
+      label: linkSlotLabel(copy.secondaryButtonLabel),
       destinationUrl: withDmUtm(copy.secondaryDestinationUrl, dmUtmCampaign),
+      position: 1,
+    });
+  }
+  if (copy.thirdDestinationUrl) {
+    linkCreates.push({
+      workspaceId,
+      slug: generateTrackedLinkSlug(),
+      label: linkSlotLabel(copy.thirdButtonLabel),
+      destinationUrl: withDmUtm(copy.thirdDestinationUrl, dmUtmCampaign),
+      position: 2,
     });
   }
 

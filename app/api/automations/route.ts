@@ -14,6 +14,12 @@ import { withDmUtm } from "@/lib/tracking/utm";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
 import { normalizeInboundDmKeywords } from "@/lib/automations/inbound-dm";
 import {
+  linkSlotLabel,
+  orderTrackedLinks,
+  resolveLinkSlots,
+  type LinkPosition,
+} from "@/lib/automations/links";
+import {
   catnoTagsEqual,
   findActivePostCatalogueConflict,
   findPendingCatalogueConflict,
@@ -425,6 +431,8 @@ export async function GET(request: NextRequest) {
           slug: true,
           label: true,
           destinationUrl: true,
+          position: true,
+          createdAt: true,
           _count: { select: { clicks: true } },
         },
         orderBy: { createdAt: "asc" },
@@ -549,10 +557,13 @@ export async function GET(request: NextRequest) {
 
         return {
           ...automation,
-          trackedLinks: automation.trackedLinks.map((link) => ({
-            ...link,
-            trackedUrl: buildTrackedUrl(link.slug),
-          })),
+          // Button order, primary first, whatever the rows' creation order.
+          trackedLinks: orderTrackedLinks(automation.trackedLinks).map(
+            (link) => ({
+              ...link,
+              trackedUrl: buildTrackedUrl(link.slug),
+            }),
+          ),
           reportUrl: automation.reportShareSlug
             ? buildReportUrl(automation.reportShareSlug)
             : null,
@@ -738,19 +749,23 @@ export async function POST(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
+    thirdDestinationUrl,
+    thirdButtonLabel,
   } = parsed.data;
 
   // Tracked-link destinations carry DM UTM tags (automation playbook rule 4):
   // the lower-case catalogue reference when there is one, otherwise the name.
   const dmUtmCampaign = catnoTag ?? parsed.data.name;
 
-  // The primary link's button title comes from `linkButtonLabel`; the second
-  // link stores its own button title in the tracked link's `label` field.
+  // The primary link's button title comes from `linkButtonLabel`; each extra
+  // link stores its own button title in the tracked link's `label` field, and
+  // its slot (0/1/2) in `position` so the button order survives an edit.
   const linkCreates: {
     workspaceId: string;
     slug: string;
     label: string;
     destinationUrl: string;
+    position: number;
   }[] = [];
   if (trackedDestinationUrl) {
     linkCreates.push({
@@ -758,14 +773,25 @@ export async function POST(request: NextRequest) {
       slug: generateTrackedLinkSlug(),
       label: "Primary campaign link",
       destinationUrl: withDmUtm(trackedDestinationUrl, dmUtmCampaign),
+      position: 0,
     });
   }
   if (secondaryDestinationUrl) {
     linkCreates.push({
       workspaceId,
       slug: generateTrackedLinkSlug(),
-      label: secondaryButtonLabel?.trim() || "Open link",
+      label: linkSlotLabel(secondaryButtonLabel),
       destinationUrl: withDmUtm(secondaryDestinationUrl, dmUtmCampaign),
+      position: 1,
+    });
+  }
+  if (thirdDestinationUrl) {
+    linkCreates.push({
+      workspaceId,
+      slug: generateTrackedLinkSlug(),
+      label: linkSlotLabel(thirdButtonLabel),
+      destinationUrl: withDmUtm(thirdDestinationUrl, dmUtmCampaign),
+      position: 2,
     });
   }
 
@@ -1276,6 +1302,8 @@ export async function PATCH(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
+    thirdDestinationUrl,
+    thirdButtonLabel,
     ...automationData
   } = parsed.data;
   const lifecycleData =
@@ -1461,82 +1489,89 @@ export async function PATCH(request: NextRequest) {
   const dmUtmCampaign = effectiveCatnoTag ?? parsed.data.name ?? existing.name;
   const applyDmUtm = existing.source !== "CALENDAR";
 
-  // Update, create, or clear the campaign's primary tracked link when a
-  // destination URL was supplied. `undefined` means "leave it alone".
-  if (trackedDestinationUrl !== undefined && trackedDestinationUrl !== null) {
-    const primaryLink = await prisma.trackedLink.findFirst({
-      where: { automationId },
-      orderBy: { createdAt: "asc" },
-    });
+  // Update, create, or clear each tracked link slot when its destination URL
+  // was supplied. `undefined` means "leave it alone", "" means "remove this
+  // link", a URL sets or moves it. Slots are resolved by identity (see
+  // resolveLinkSlots): removing the secondary link of a campaign that already
+  // has a third one leaves the third in slot 2 instead of shifting it up.
+  const slots: Array<{
+    position: LinkPosition;
+    destinationUrl: string | undefined | null;
+    label: string | null | undefined;
+    primary: boolean;
+  }> = [
+    {
+      position: 0,
+      destinationUrl: trackedDestinationUrl,
+      label: "Primary campaign link",
+      primary: true,
+    },
+    {
+      position: 1,
+      destinationUrl: secondaryDestinationUrl,
+      label: secondaryButtonLabel,
+      primary: false,
+    },
+    {
+      position: 2,
+      destinationUrl: thirdDestinationUrl,
+      label: thirdButtonLabel,
+      primary: false,
+    },
+  ];
 
-    if (trackedDestinationUrl === "") {
-      if (primaryLink) {
-        await prisma.trackedLink.delete({ where: { id: primaryLink.id } });
+  const requestedSlots = slots.filter(
+    (slot) => slot.destinationUrl !== undefined && slot.destinationUrl !== null,
+  );
+  if (requestedSlots.length > 0) {
+    // Resolve every slot from one read of the campaign's links, then apply the
+    // requested writes in order so the map never goes stale mid-loop.
+    const resolved = resolveLinkSlots(
+      await prisma.trackedLink.findMany({ where: { automationId } }),
+    );
+
+    for (const slot of requestedSlots) {
+      const current = resolved.get(slot.position);
+
+      if (slot.destinationUrl === "") {
+        if (current) {
+          await prisma.trackedLink.delete({ where: { id: current.id } });
+          resolved.delete(slot.position);
+        }
+        continue;
       }
-    } else if (primaryLink) {
-      await prisma.trackedLink.update({
-        where: { id: primaryLink.id },
-        data: {
-          destinationUrl: applyDmUtm
-            ? withDmUtm(trackedDestinationUrl, dmUtmCampaign)
-            : trackedDestinationUrl,
-        },
-      });
-    } else {
-      await prisma.trackedLink.create({
+
+      const destinationUrl = applyDmUtm
+        ? withDmUtm(slot.destinationUrl as string, dmUtmCampaign)
+        : (slot.destinationUrl as string);
+
+      if (current) {
+        await prisma.trackedLink.update({
+          where: { id: current.id },
+          data: slot.primary
+            ? { destinationUrl, position: slot.position }
+            : {
+                destinationUrl,
+                label: linkSlotLabel(slot.label),
+                position: slot.position,
+              },
+        });
+        continue;
+      }
+
+      const created = await prisma.trackedLink.create({
         data: {
           workspaceId,
           automationId,
           slug: generateTrackedLinkSlug(),
-          label: "Primary campaign link",
-          destinationUrl: applyDmUtm
-            ? withDmUtm(trackedDestinationUrl, dmUtmCampaign)
-            : trackedDestinationUrl,
+          label: slot.primary
+            ? "Primary campaign link"
+            : linkSlotLabel(slot.label),
+          destinationUrl,
+          position: slot.position,
         },
       });
-    }
-  }
-
-  // Update, create, or clear the campaign's second tracked link. It is always
-  // the link at index [1] (ordered by createdAt), and its `label` holds the
-  // second button's title.
-  if (
-    secondaryDestinationUrl !== undefined &&
-    secondaryDestinationUrl !== null
-  ) {
-    const links = await prisma.trackedLink.findMany({
-      where: { automationId },
-      orderBy: { createdAt: "asc" },
-    });
-    const secondaryLink = links[1];
-    const secondaryLabel = secondaryButtonLabel?.trim() || "Open link";
-
-    if (secondaryDestinationUrl === "") {
-      if (secondaryLink) {
-        await prisma.trackedLink.delete({ where: { id: secondaryLink.id } });
-      }
-    } else if (secondaryLink) {
-      await prisma.trackedLink.update({
-        where: { id: secondaryLink.id },
-        data: {
-          destinationUrl: applyDmUtm
-            ? withDmUtm(secondaryDestinationUrl, dmUtmCampaign)
-            : secondaryDestinationUrl,
-          label: secondaryLabel,
-        },
-      });
-    } else {
-      await prisma.trackedLink.create({
-        data: {
-          workspaceId,
-          automationId,
-          slug: generateTrackedLinkSlug(),
-          label: secondaryLabel,
-          destinationUrl: applyDmUtm
-            ? withDmUtm(secondaryDestinationUrl, dmUtmCampaign)
-            : secondaryDestinationUrl,
-        },
-      });
+      resolved.set(slot.position, created);
     }
   }
 

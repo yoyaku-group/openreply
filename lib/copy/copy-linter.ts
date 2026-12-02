@@ -330,6 +330,7 @@ export function lintCampaignCopy(
     ["openingDmButtonLabel", copy.openingDmButtonLabel],
     ["linkButtonLabel", copy.linkButtonLabel],
     ["secondaryButtonLabel", copy.secondaryButtonLabel ?? ""],
+    ["thirdButtonLabel", copy.thirdButtonLabel ?? ""],
   ] as const) {
     if (value.length > META_BUTTON_LIMIT) {
       violations.push({
@@ -501,6 +502,7 @@ export interface BarcelonaCampaignCopy {
   openingDmButtonLabel?: string | null;
   linkButtonLabel?: string | null;
   secondaryButtonLabel?: string | null;
+  thirdButtonLabel?: string | null;
 }
 
 /** Lint every user-visible field of a Barcelona campaign. */
@@ -523,6 +525,7 @@ export function lintBarcelonaCampaign(
     ["openingDmButtonLabel", copy.openingDmButtonLabel],
     ["linkButtonLabel", copy.linkButtonLabel],
     ["secondaryButtonLabel", copy.secondaryButtonLabel],
+    ["thirdButtonLabel", copy.thirdButtonLabel],
   ] as const) {
     if (!value) continue;
     for (const violation of lintBarcelonaButtonLabel(value)) {

@@ -30,6 +30,10 @@ import {
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { matchInboundDmAutomations } from "@/lib/automations/inbound-dm";
+import {
+  MAX_LINK_POSITIONS,
+  orderTrackedLinks,
+} from "@/lib/automations/links";
 import { bindPendingAutomationsForMedia } from "@/lib/release-sync/attach-pending-automations";
 import { ingestSavInboundEvent } from "@/lib/sav/service";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
@@ -70,22 +74,28 @@ type WorkerTrackedLink = {
   slug: string;
   label: string | null;
   destinationUrl: string;
+  position?: number | null;
+  createdAt: Date | string;
 };
 
 /**
- * Build the tappable link buttons for a DM. The first link uses the campaign's
- * `linkButtonLabel`; each additional link uses its own stored `label`. Capped at
- * Meta's 3-button limit for a button template.
+ * Build the tappable link buttons for a DM, in button order: primary,
+ * secondary, third. The primary uses the campaign's `linkButtonLabel`; each
+ * additional link uses its own stored `label`. Capped at Meta's 3-button limit
+ * for a button template.
  */
 function buildLinkButtons(
   trackedLinks: WorkerTrackedLink[],
   primaryLabel: string | null,
   dmLogId?: string | null
 ): { title: string; url: string }[] {
-  return trackedLinks.slice(0, 3).map((link, index) => ({
-    url: buildTrackedUrl(link.slug, undefined, dmLogId),
-    title: (index === 0 ? primaryLabel : link.label) || link.label || "Open link",
-  }));
+  return orderTrackedLinks(trackedLinks)
+    .slice(0, MAX_LINK_POSITIONS)
+    .map((link, index) => ({
+      url: buildTrackedUrl(link.slug, undefined, dmLogId),
+      title:
+        (index === 0 ? primaryLabel : link.label) || link.label || "Open link",
+    }));
 }
 
 /**
@@ -100,16 +110,17 @@ function buildInlineLinkFallback(
   bodyText: string,
   dmLogId?: string | null
 ): string {
+  const ordered = orderTrackedLinks(trackedLinks);
   let base =
-    renderMessageWithTracking({ message, commenterName, trackedLinks }) ||
+    renderMessageWithTracking({ message, commenterName, trackedLinks: ordered }) ||
     bodyText;
-  const primaryUrl = trackedLinks[0]
-    ? buildTrackedUrl(trackedLinks[0].slug, undefined, dmLogId)
+  const primaryUrl = ordered[0]
+    ? buildTrackedUrl(ordered[0].slug, undefined, dmLogId)
     : null;
   if (primaryUrl && !base.includes(primaryUrl)) {
     base = `${base}\n${primaryUrl}`;
   }
-  const extraUrls = trackedLinks.slice(1).map((link) => buildTrackedUrl(link.slug, undefined, dmLogId));
+  const extraUrls = ordered.slice(1).map((link) => buildTrackedUrl(link.slug, undefined, dmLogId));
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
 }
 
@@ -224,6 +235,8 @@ async function findCommentAutomations(
           slug: true,
           label: true,
           destinationUrl: true,
+          position: true,
+          createdAt: true,
         },
         orderBy: { createdAt: "asc" },
       },
@@ -897,7 +910,13 @@ async function processInboundMessage(
       instagramAccount: true,
       workspace: true,
       trackedLinks: {
-        select: { slug: true, label: true, destinationUrl: true },
+        select: {
+          slug: true,
+          label: true,
+          destinationUrl: true,
+          position: true,
+          createdAt: true,
+        },
         orderBy: { createdAt: "asc" },
       },
     },
@@ -1225,7 +1244,13 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       instagramAccount: true,
       workspace: true,
       trackedLinks: {
-        select: { slug: true, label: true, destinationUrl: true },
+        select: {
+          slug: true,
+          label: true,
+          destinationUrl: true,
+          position: true,
+          createdAt: true,
+        },
         orderBy: { createdAt: "asc" },
       },
     },
