@@ -72,6 +72,7 @@ function canFallbackFromButtonTemplate(error: unknown): boolean {
 }
 
 type WorkerTrackedLink = {
+  id: string;
   slug: string;
   label: string | null;
   destinationUrl: string;
@@ -242,6 +243,7 @@ async function findCommentAutomations(
       workspace: true,
       trackedLinks: {
         select: {
+          id: true,
           slug: true,
           label: true,
           destinationUrl: true,
@@ -921,6 +923,7 @@ async function processInboundMessage(
       workspace: true,
       trackedLinks: {
         select: {
+          id: true,
           slug: true,
           label: true,
           destinationUrl: true,
@@ -1255,6 +1258,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       workspace: true,
       trackedLinks: {
         select: {
+          id: true,
           slug: true,
           label: true,
           destinationUrl: true,

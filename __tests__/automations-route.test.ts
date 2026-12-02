@@ -1333,6 +1333,114 @@ describe("PATCH /api/automations link slots", () => {
     expect(payload.code).toBe("LINK_SLOT_CONFLICT");
   });
 
+  it("pins the retained secondary to slot 1 when the legacy primary is cleared", async () => {
+    // Legacy rows carry no position, so slots are inferred from creation order.
+    // Clear the primary and leave the secondary alone: without persisting the
+    // retained link's slot, the secondary would claim slot 0 on the next read
+    // and the worker would put the campaign's PRIMARY title on it.
+    const legacy = [
+      {
+        id: "legacy_primary",
+        position: null,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        label: "Primary campaign link",
+        destinationUrl: "https://yoyaku.io/checkout/",
+      },
+      {
+        id: "legacy_secondary",
+        position: null,
+        createdAt: new Date("2026-01-02T00:00:00.000Z"),
+        label: "Offer a PAYDAY",
+        destinationUrl: "https://yoyaku.io/pass-it-on/",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: legacy })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(legacy);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { trackedDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.delete).toHaveBeenCalledWith({
+      where: { id: "legacy_primary" },
+    });
+    // The retained link is pinned to the slot it resolved into.
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_secondary" },
+      data: { position: 1 },
+    });
+  });
+
+  it("pins legacy slots even when no link is submitted at all", async () => {
+    // An ordinary copy-only edit must still freeze the inferred slots.
+    const legacy = [
+      {
+        id: "legacy_a",
+        position: null,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        label: "Primary campaign link",
+        destinationUrl: "https://yoyaku.io/a/",
+      },
+      {
+        id: "legacy_b",
+        position: null,
+        createdAt: new Date("2026-01-02T00:00:00.000Z"),
+        label: "Offer a PAYDAY",
+        destinationUrl: "https://yoyaku.io/b/",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: legacy })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(legacy);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { dmMessage: "New copy only." }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_a" },
+      data: { position: 0 },
+    });
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_b" },
+      data: { position: 1 },
+    });
+  });
+
+  it("leaves the campaign row untouched when the slot write conflicts", async () => {
+    // The campaign update and the link writes are one transaction. A lost slot
+    // race must leave no copy behind, or a refused edit's DM text would go live
+    // next to the other editor's buttons.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks.slice(0, 2));
+    mockPrisma.trackedLink.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("unique constraint", {
+        code: "P2002",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        dmMessage: "New copy that must not go live.",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(409);
+    // The campaign update ran inside the same transaction that rolled back, so
+    // nothing was committed.
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
   it("writes exactly today's primary update when no third link is supplied", async () => {
     mockPrisma.automation.findFirst.mockResolvedValueOnce(
       commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })

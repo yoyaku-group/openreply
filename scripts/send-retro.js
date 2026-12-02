@@ -40,7 +40,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 // Pure slot resolution + the JSON query, in a module a unit test can import
 // (this script reads /opt/openreply/.env at load, so it cannot be imported).
-const { resolveSlots, linksQuery } = require(
+const { resolveSlots, linksQuery, buildButtons } = require(
   path.join(__dirname, '..', 'lib', 'tracking', 'retro-links.js')
 );
 
@@ -188,14 +188,11 @@ async function main() {
   const realSend = sendMode || canary !== null;
   console.log(`Will ${realSend ? 'SEND' : 'preview'}: ${toSend.length} DM(s)\n`);
 
-  // One web_url button per link slot, in campaign order. Meta caps a button
-  // template at 3 buttons and each title at 20 characters. A campaign with a
-  // single link keeps sending exactly the one button it sends today.
-  const buttons = linkRows.map(link => ({
-    type: 'web_url',
-    title: ((link.slot === 0 ? linkButtonLabel : link.label) || 'Open link').slice(0, 20),
-    url: link.destinationUrl,
-  }));
+  // One web_url button per link slot, in campaign order. A link with no label
+  // yields NO button, which is what this script did before the third link
+  // existed (`destinationUrl && linkButtonLabel`): inventing a title would
+  // change what an existing campaign sends.
+  const buttons = buildButtons(linkRows, linkButtonLabel);
 
   let sent = 0, failed = 0;
   for (const t of toSend) {

@@ -380,6 +380,7 @@ describe("DM Worker — Full Pipeline", () => {
         workspace: true,
         trackedLinks: {
           select: {
+            id: true,
             slug: true,
             label: true,
             destinationUrl: true,
@@ -1039,6 +1040,52 @@ describe("DM Worker — Full Pipeline", () => {
       "comment_555",
       "Hey commenter_user! Pick one:",
       [{ title: "Browse records", url: "http://localhost:3000/r/ccc333" }]
+    );
+  });
+
+  it("orders a legacy tied pair by id, the same order the dashboard shows", async () => {
+    // Two rows with no position and the SAME createdAt. The dashboard resolves
+    // them by id; the worker's query used to omit `id`, so nothing forced the
+    // two paths to agree and the DM could ship the reverse order. Both now run
+    // the same resolver.
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Pick one: {link}",
+        linkButtonLabel: "Get my PAYDAY",
+        trackedLinks: [
+          {
+            id: "zzz",
+            slug: "bbb222",
+            label: "Offer a PAYDAY",
+            destinationUrl: "https://yoyaku.io/pass-it-on/",
+            position: null,
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          },
+          {
+            id: "aaa",
+            slug: "aaa111",
+            label: "Primary campaign link",
+            destinationUrl: "https://yoyaku.io/checkout/?payday=1",
+            position: null,
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Pick one:",
+      [
+        { title: "Get my PAYDAY", url: "http://localhost:3000/r/aaa111" },
+        { title: "Offer a PAYDAY", url: "http://localhost:3000/r/bbb222" },
+      ]
     );
   });
 

@@ -8,12 +8,16 @@ import { describe, expect, it } from "vitest";
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveSlots, linksQuery, sqlLiteral } = require(
+const { resolveSlots, linksQuery, sqlLiteral, buildButtons } = require(
   "../lib/tracking/retro-links.js"
 ) as {
   resolveSlots: (links: TestLink[]) => ResolvedSlot[];
   linksQuery: (automationId: string) => string;
   sqlLiteral: (value: unknown) => string;
+  buildButtons: (
+    rows: Array<{ label: string | null; destinationUrl: string; slot: number }>,
+    primaryLabel: string | null
+  ) => Array<{ type: string; title: string; url: string }>;
 };
 
 type TestLink = {
@@ -150,5 +154,87 @@ describe("retro send — links query", () => {
     const sql = linksQuery("x' OR '1'='1");
     expect(sql).toContain("WHERE \"automationId\"='x'' OR ''1''=''1'");
     expect(sql).not.toContain("WHERE \"automationId\"='x' OR '1'='1'");
+  });
+});
+
+describe("retro send — buttons", () => {
+  const primary = {
+    label: "Primary campaign link",
+    destinationUrl: "https://yoyaku.io/checkout/",
+    slot: 0,
+  };
+  const secondary = {
+    label: "Offer a PAYDAY",
+    destinationUrl: "https://yoyaku.io/pass-it-on/",
+    slot: 1,
+  };
+
+  it("sends no button at all when the campaign has no label", () => {
+    // The old code gated the button on `destinationUrl && linkButtonLabel`, so
+    // an unlabelled campaign sent a plain text DM. Inventing "Open link" here
+    // would change what that campaign sends.
+    expect(buildButtons([{ ...primary, label: null }], null)).toEqual([]);
+    expect(buildButtons([{ ...primary, label: null }], "")).toEqual([]);
+    expect(buildButtons([{ ...primary, label: "   " }], "   ")).toEqual([]);
+  });
+
+  it("uses the campaign's own label for slot 0", () => {
+    expect(buildButtons([primary], "Get my PAYDAY")).toEqual([
+      {
+        type: "web_url",
+        title: "Get my PAYDAY",
+        url: "https://yoyaku.io/checkout/",
+      },
+    ]);
+  });
+
+  it("drops only the unlabelled link, keeping the labelled ones", () => {
+    const buttons = buildButtons([{ ...primary, label: null }, secondary], null);
+
+    expect(buttons).toEqual([
+      {
+        type: "web_url",
+        title: "Offer a PAYDAY",
+        url: "https://yoyaku.io/pass-it-on/",
+      },
+    ]);
+  });
+
+  it("never invents a title for an unlabelled extra link", () => {
+    const buttons = buildButtons(
+      [primary, { ...secondary, label: null }],
+      "Get my PAYDAY"
+    );
+
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].title).toBe("Get my PAYDAY");
+  });
+
+  it("cuts a long title at Meta's 20 characters", () => {
+    const buttons = buildButtons([secondary], null);
+    const long = buildButtons(
+      [{ ...secondary, label: "Offer a PAYDAY to a friend" }],
+      null
+    );
+
+    expect(buttons[0].title).toBe("Offer a PAYDAY");
+    expect(long[0].title).toHaveLength(20);
+  });
+
+  it("never yields more than three buttons, and never a fourth slot", () => {
+    const rows = [0, 1, 2, 3].map((slot) => ({
+      label: `L${slot}`,
+      destinationUrl: `https://yoyaku.io/${slot}/`,
+      slot,
+    }));
+
+    const buttons = buildButtons(rows, "Primary");
+    expect(buttons).toHaveLength(3);
+    // Slot 3 has no button in Meta's template, whatever order it arrives in.
+    expect(buttons.map((b) => b.url)).toEqual([
+      "https://yoyaku.io/0/",
+      "https://yoyaku.io/1/",
+      "https://yoyaku.io/2/",
+    ]);
   });
 });

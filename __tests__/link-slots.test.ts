@@ -96,6 +96,45 @@ describe("link slots", () => {
     expect(ordered.map((l) => l.id)).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("breaks a createdAt tie by id, so every caller orders a tied pair the same", () => {
+    // The dashboard and the DM worker used to disagree: the worker's query did
+    // not select `id`, so it could not apply this tie-break and a tied pair of
+    // legacy links could reach the commenter in the other order. Both paths now
+    // call this one resolver, and the tie-break lives here.
+    const tied = [
+      link("bbb", null, "2026-01-01T00:00:00.000Z"),
+      link("aaa", null, "2026-01-01T00:00:00.000Z"),
+      link("ccc", null, "2026-01-01T00:00:00.000Z"),
+    ];
+
+    // Same answer regardless of the order the rows arrive in.
+    expect(orderTrackedLinks(tied).map((l) => l.id)).toEqual([
+      "aaa",
+      "bbb",
+      "ccc",
+    ]);
+    expect(orderTrackedLinks([...tied].reverse()).map((l) => l.id)).toEqual([
+      "aaa",
+      "bbb",
+      "ccc",
+    ]);
+  });
+
+  it("gives a tied pair the same slots through every helper", () => {
+    const tied = [
+      link("second-id", null, "2026-01-01T00:00:00.000Z"),
+      link("first-id", null, "2026-01-01T00:00:00.000Z"),
+    ];
+
+    // orderTrackedLinks (the worker's path) and linksBySlot (the dashboard's)
+    // must agree, or the DM ships a different order than the preview showed.
+    const ordered = orderTrackedLinks(tied).map((l) => l.id);
+    const slots = linksBySlot(tied);
+    expect(ordered).toEqual(["first-id", "second-id"]);
+    expect(slots.primary?.id).toBe(ordered[0]);
+    expect(slots.secondary?.id).toBe(ordered[1]);
+  });
+
   it("recognises only the three real positions", () => {
     expect(isLinkPosition(0)).toBe(true);
     expect(isLinkPosition(2)).toBe(true);
