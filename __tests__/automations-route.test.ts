@@ -137,6 +137,8 @@ beforeEach(() => {
   // Link-slot resolution reads the campaign's links; nothing by default.
   mockPrisma.trackedLink.findMany.mockResolvedValue([]);
   mockPrisma.trackedLink.create.mockResolvedValue({ id: "link_created" });
+  // The route awaits `.catch` on delete, so it needs a promise by default.
+  mockPrisma.trackedLink.delete.mockResolvedValue({ id: "link_deleted" });
   mockPrisma.$executeRaw.mockResolvedValue(0);
   // Catalogue conflict checks run as normalized-SQL queries; no conflicts by
   // default, individual tests override per call.
@@ -1439,6 +1441,28 @@ describe("PATCH /api/automations link slots", () => {
     // The campaign update ran inside the same transaction that rolled back, so
     // nothing was committed.
     expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 when a concurrent edit already removed the link", async () => {
+    // Two edits both read the same row and both decide to clear it. The loser
+    // deletes nothing; the button is removed, which is what it asked for, so
+    // that must not surface as a 500.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+    mockPrisma.trackedLink.delete.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("record not found", {
+        code: "P2025",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { thirdDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
   });
 
   it("writes exactly today's primary update when no third link is supplied", async () => {

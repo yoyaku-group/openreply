@@ -192,3 +192,63 @@ describe("POST /api/automations/import link slots", () => {
     expect(createArgs.data.trackedLinks.create[1].label).toBe("Offer a PAYDAY");
   });
 });
+
+describe("POST /api/automations/import destination shape", () => {
+  it("rejects a destination with no host", async () => {
+    // A prefix test alone accepts `https://`, which publishes a DM button
+    // nobody can open. The dashboard path refuses it through z.string().url();
+    // the import must agree.
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://",
+          thirdUrl: "https://",
+          thirdButtonLabel: "Browse records",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    // Neither the primary nor the third became a link.
+    expect(createArgs.data.trackedLinks).toBeUndefined();
+  });
+
+  it("rejects a non-http scheme even when it parses", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "javascript:alert(1)",
+          thirdUrl: "javascript:alert(1)",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks).toBeUndefined();
+  });
+
+  it("keeps a well-formed third link", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://yoyaku.io/checkout/?payday=1",
+          thirdUrl: "https://yoyaku.io/inhouse/",
+          thirdButtonLabel: "Browse records",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toHaveLength(2);
+    expect(createArgs.data.trackedLinks.create[1].position).toBe(2);
+  });
+});

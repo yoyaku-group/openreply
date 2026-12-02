@@ -8,8 +8,22 @@ import { withDmUtm } from "@/lib/tracking/utm";
 import { linkSlotLabel } from "@/lib/automations/links";
 
 /** An imported link column is used only when it looks like a web URL. */
+/**
+ * An imported link column is used only when it is a real, openable web URL.
+ *
+ * A prefix test alone accepts `https://`, which has no host: that would publish
+ * a DM button nobody can open. The schema's `z.string().url()` makes the same
+ * demand on the dashboard path, so both entry points agree.
+ */
 function httpUrl(value: string | null | undefined): string | null {
-  return value && /^https?:\/\//i.test(value) ? value : null;
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname ? value : null;
+  } catch {
+    return null;
+  }
 }
 import {
   canManageCampaigns,

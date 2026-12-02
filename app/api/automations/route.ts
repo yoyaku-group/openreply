@@ -1429,7 +1429,13 @@ export async function PATCH(request: NextRequest) {
 
       if (slot.destinationUrl === "") {
         if (current) {
-          await client.trackedLink.delete({ where: { id: current.id } });
+          // A concurrent edit may have removed it already; that is the state
+          // the caller wanted, so a missing row is not a failure.
+          await client.trackedLink
+            .delete({ where: { id: current.id } })
+            .catch((error: unknown) => {
+              if (!isMissingRecord(error)) throw error;
+            });
           resolved.delete(slot.position);
         }
         continue;
@@ -1639,6 +1645,20 @@ function isUniqueViolation(error: unknown): boolean {
   return (
     error instanceof Prisma.PrismaClientKnownRequestError &&
     error.code === "P2002"
+  );
+}
+
+/**
+ * A row that vanished between the read and the write (P2025).
+ *
+ * Two edits can both read the same link and both decide to remove it; the
+ * loser deletes nothing. That is the outcome the caller asked for, not an
+ * error, and it must not surface as a 500.
+ */
+function isMissingRecord(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2025"
   );
 }
 

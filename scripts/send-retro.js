@@ -192,7 +192,7 @@ async function main() {
   // yields NO button, which is what this script did before the third link
   // existed (`destinationUrl && linkButtonLabel`): inventing a title would
   // change what an existing campaign sends.
-  const buttons = buildButtons(linkRows, linkButtonLabel);
+  const buttons = buildButtons(linkRows, linkButtonLabel, env.NEXTAUTH_URL);
 
   let sent = 0, failed = 0;
   for (const t of toSend) {

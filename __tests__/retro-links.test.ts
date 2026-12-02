@@ -7,18 +7,35 @@ import { describe, expect, it } from "vitest";
  * send: a free-text label containing the old delimiter.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveSlots, linksQuery, sqlLiteral, buildButtons } = require(
+/* eslint-disable @typescript-eslint/no-require-imports */
+const {
+  resolveSlots,
+  linksQuery,
+  sqlLiteral,
+  buildButtons,
+  trackedUrl,
+} = require(
   "../lib/tracking/retro-links.js"
 ) as {
   resolveSlots: (links: TestLink[]) => ResolvedSlot[];
   linksQuery: (automationId: string) => string;
   sqlLiteral: (value: unknown) => string;
   buildButtons: (
-    rows: Array<{ label: string | null; destinationUrl: string; slot: number }>,
-    primaryLabel: string | null
+    rows: Array<{
+      label: string | null;
+      destinationUrl: string;
+      slot: number;
+      slug?: string;
+    }>,
+    primaryLabel: string | null,
+    baseUrl?: string
   ) => Array<{ type: string; title: string; url: string }>;
+  trackedUrl: (
+    link: { slug?: string; destinationUrl: string },
+    baseUrl?: string
+  ) => string;
 };
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 type TestLink = {
   label?: string | null;
@@ -236,5 +253,46 @@ describe("retro send — buttons", () => {
       "https://yoyaku.io/1/",
       "https://yoyaku.io/2/",
     ]);
+  });
+});
+
+describe("retro send — tracked click", () => {
+  const row = {
+    label: "Browse records",
+    destinationUrl: "https://yoyaku.io/inhouse/",
+    slot: 2,
+    slug: "ccc333",
+  };
+
+  it("points the button at the tracked redirect when the slug is known", () => {
+    // The retro send used to put the raw destination in the button, so a tap
+    // never reached /r/<slug> and the click was missing from the report.
+    const buttons = buildButtons([row], null, "https://many.example");
+
+    expect(buttons[0].url).toBe("https://many.example/r/ccc333");
+  });
+
+  it("tolerates a trailing slash on the base URL", () => {
+    expect(buildButtons([row], null, "https://many.example/")[0].url).toBe(
+      "https://many.example/r/ccc333"
+    );
+  });
+
+  it("falls back to the destination when no origin is configured", () => {
+    // An instance without NEXTAUTH_URL still delivers: losing a click beats
+    // losing the DM.
+    expect(buildButtons([row], null, undefined)[0].url).toBe(
+      "https://yoyaku.io/inhouse/"
+    );
+    expect(trackedUrl(row, "")).toBe("https://yoyaku.io/inhouse/");
+  });
+
+  it("orders two legacy rows sharing a timestamp by id, like the worker", () => {
+    // The retro query used to order by createdAt alone, so PostgreSQL was free
+    // to return a tied pair either way round and the primary label could land
+    // on the link the live worker treats as secondary.
+    const sql = linksQuery("automation_1");
+
+    expect(sql).toContain('ORDER BY "createdAt" ASC, "id" ASC');
   });
 });
