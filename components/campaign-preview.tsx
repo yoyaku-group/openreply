@@ -305,6 +305,8 @@ function DmScreen({
   linkButtonLabel,
   hasSecondLink,
   secondLinkButtonLabel,
+  hasThirdLink,
+  thirdLinkButtonLabel,
   requireFollow,
   followPromptMessage,
   followPromptButtonLabel,

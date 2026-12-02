@@ -104,31 +104,27 @@ export async function POST(request: NextRequest) {
     const publicReply = (campaign.publicReplyMessage ?? "").trim();
     // Imported rows carry no catalogue reference, so the UTM campaign is a
     // slug of the row name — the same tag every imported link gets.
-    const secondaryUrl = httpUrl(campaign.secondaryUrl);
-    const thirdUrl = httpUrl(campaign.thirdUrl);
-    const linkCreates = [
-      validTrackedUrl && {
-        workspaceId: context.workspaceId,
-        slug: generateTrackedLinkSlug(),
-        label: "Primary campaign link",
-        destinationUrl: withDmUtm(validTrackedUrl, name),
-        position: 0,
-      },
-      secondaryUrl && {
-        workspaceId: context.workspaceId,
-        slug: generateTrackedLinkSlug(),
-        label: linkSlotLabel(campaign.secondaryButtonLabel),
-        destinationUrl: withDmUtm(secondaryUrl, name),
-        position: 1,
-      },
-      thirdUrl && {
-        workspaceId: context.workspaceId,
-        slug: generateTrackedLinkSlug(),
-        label: linkSlotLabel(campaign.thirdButtonLabel),
-        destinationUrl: withDmUtm(thirdUrl, name),
-        position: 2,
-      },
-    ].filter(<T>(link: T | null | undefined): link is T => Boolean(link));
+    const linkCreates = (
+      [
+        [0, validTrackedUrl, "Primary campaign link"] as const,
+        [1, httpUrl(campaign.secondaryUrl), campaign.secondaryButtonLabel] as const,
+        [2, httpUrl(campaign.thirdUrl), campaign.thirdButtonLabel] as const,
+      ] satisfies ReadonlyArray<
+        readonly [number, string | null, string | null | undefined]
+      >
+    ).flatMap(([position, url, label]) =>
+      url
+        ? [
+            {
+              workspaceId: context.workspaceId,
+              slug: generateTrackedLinkSlug(),
+              label: position === 0 ? "Primary campaign link" : linkSlotLabel(label),
+              destinationUrl: withDmUtm(url, name),
+              position,
+            },
+          ]
+        : [],
+    );
 
     await prisma.automation.create({
       data: {

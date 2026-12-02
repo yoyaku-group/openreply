@@ -26,20 +26,31 @@ export function isLinkPosition(value: unknown): value is LinkPosition {
   );
 }
 
+/**
+ * The minimum a row needs to take part in ordering. `id` and `createdAt` are
+ * optional because a caller may project links down to what it displays; a row
+ * without `createdAt` keeps its incoming order and cannot outrank a timed one.
+ */
 export interface PositionedLink {
-  id: string;
+  id?: string;
   position?: number | null;
-  createdAt: Date | string;
+  createdAt?: Date | string | null;
+}
+
+function createdTime(link: { createdAt?: Date | string | null }): number {
+  if (link.createdAt === undefined || link.createdAt === null) return 0;
+  const time = new Date(link.createdAt).getTime();
+  return Number.isNaN(time) ? 0 : time;
 }
 
 function compareCreated(
-  a: { createdAt: Date | string; id: string },
-  b: { createdAt: Date | string; id: string }
+  a: { createdAt?: Date | string | null; id?: string },
+  b: { createdAt?: Date | string | null; id?: string }
 ) {
-  const timeA = new Date(a.createdAt).getTime();
-  const timeB = new Date(b.createdAt).getTime();
+  const timeA = createdTime(a);
+  const timeB = createdTime(b);
   if (timeA !== timeB) return timeA - timeB;
-  return a.id.localeCompare(b.id);
+  return (a.id ?? "").localeCompare(b.id ?? "");
 }
 
 /**
@@ -94,8 +105,10 @@ export function orderTrackedLinks<T extends PositionedLink>(
     const link = slots.get(position);
     return link ? [link] : [];
   });
-  const known = new Set(ordered.map((link) => link.id));
-  return [...ordered, ...links.filter((link) => !known.has(link.id))];
+  // Rows are compared by reference, not id: a send-path projection may carry no
+  // id at all, and two distinct links must never be collapsed into one.
+  const known = new Set(ordered);
+  return [...ordered, ...links.filter((link) => !known.has(link))];
 }
 
 /** Button title stored for an extra (non-primary) link. */
