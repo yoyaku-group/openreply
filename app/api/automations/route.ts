@@ -1547,13 +1547,24 @@ export async function PATCH(request: NextRequest) {
           : (slot.destinationUrl as string);
 
         if (current) {
+          // A link whose destination and title did not change is left exactly
+          // as it is: rewriting it is noise, and `position` is what keeps an
+          // already-sent /r/<slug> pointing at this row.
+          const nextLabel = slot.primary
+            ? current.label
+            : linkSlotLabel(slot.label);
+          const unchanged =
+            current.destinationUrl === destinationUrl &&
+            (slot.primary || (current.label ?? "") === nextLabel);
+          if (unchanged) continue;
+
           await client.trackedLink.update({
             where: { id: current.id },
             data: slot.primary
               ? { destinationUrl, position: slot.position }
               : {
                   destinationUrl,
-                  label: linkSlotLabel(slot.label),
+                  label: nextLabel,
                   position: slot.position,
                 },
           });

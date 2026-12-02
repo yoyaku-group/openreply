@@ -17,6 +17,7 @@ import {
   campaignStatusClass,
 } from "@/lib/automations/status";
 import { displayCatnoTag } from "@/lib/automations/catalogue";
+import { linksBySlot } from "@/lib/automations/links";
 import { formatCtr } from "@/lib/tracking/analytics";
 
 interface Campaign {
@@ -167,12 +168,13 @@ export default function CampaignDetailPage() {
       : campaign.publicReplyMessage
         ? [campaign.publicReplyMessage]
         : [];
-  // GET /api/automations returns the links in button order (primary first),
-  // so index 0/1/2 are the primary, secondary and third button.
-  const orderedLinks = campaign.trackedLinks ?? [];
-  const hasLink = Boolean(orderedLinks[0]?.destinationUrl);
-  const hasSecondLink = Boolean(orderedLinks[1]?.destinationUrl);
-  const hasThirdLink = Boolean(orderedLinks[2]?.destinationUrl);
+  // Buttons by SLOT, never by array index: a campaign holding slots 0 and 2
+  // has its third link at index 1, and reading it there would show the third
+  // button's label on the secondary row.
+  const slots = linksBySlot(campaign.trackedLinks ?? []);
+  const hasLink = Boolean(slots.primary?.destinationUrl);
+  const hasSecondLink = Boolean(slots.secondary?.destinationUrl);
+  const hasThirdLink = Boolean(slots.third?.destinationUrl);
   const status = campaignStatus(campaign);
   const catalogueDisplay = displayCatnoTag(campaign.catnoTag);
 
@@ -292,10 +294,10 @@ export default function CampaignDetailPage() {
             <FieldBox>{campaign.linkButtonLabel || "Open link"}</FieldBox>
           )}
           {hasSecondLink && (
-            <FieldBox>{orderedLinks[1]?.label || "Open link"}</FieldBox>
+            <FieldBox>{slots.secondary?.label || "Open link"}</FieldBox>
           )}
           {hasThirdLink && (
-            <FieldBox>{orderedLinks[2]?.label || "Open link"}</FieldBox>
+            <FieldBox>{slots.third?.label || "Open link"}</FieldBox>
           )}
         </Summary>
       </div>
@@ -374,9 +376,9 @@ export default function CampaignDetailPage() {
             hasLink={hasLink}
             linkButtonLabel={campaign.linkButtonLabel ?? "Open link"}
             hasSecondLink={hasSecondLink}
-            secondLinkButtonLabel={orderedLinks[1]?.label ?? "Open link"}
+            secondLinkButtonLabel={slots.secondary?.label ?? "Open link"}
             hasThirdLink={hasThirdLink}
-            thirdLinkButtonLabel={orderedLinks[2]?.label ?? "Open link"}
+            thirdLinkButtonLabel={slots.third?.label ?? "Open link"}
             requireFollow={campaign.requireFollow}
             followPromptMessage={campaign.followPromptMessage ?? ""}
             followPromptButtonLabel={

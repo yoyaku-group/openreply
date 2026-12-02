@@ -1170,6 +1170,78 @@ describe("PATCH /api/automations link slots", () => {
     });
   });
 
+  it("keeps slot 2 on its own slug when a slots-0-and-2 campaign is saved unchanged", async () => {
+    // The secondary link was removed earlier, so the campaign holds slots 0
+    // and 2 only. The form reads slots through linksBySlot, sends slot 2 back
+    // as the THIRD url and slot 1 as empty. Nothing about slot 2 changed, so
+    // its row — and the /r/<slug> already-sent DMs point at — must survive
+    // untouched: no new slug, no delete, no churn in its click history.
+    // Stored rows already carry the DM UTM tags creation applied; the form
+    // resubmits the untouched URL, which the route must recognise as unchanged.
+    const gaps = [
+      {
+        id: "link_1",
+        position: 0,
+        createdAt: new Date("2026-01-01"),
+        label: "Primary campaign link",
+        destinationUrl:
+          "https://yoyaku.io/checkout/?payday=1&utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      },
+      {
+        id: "link_3",
+        position: 2,
+        createdAt: new Date("2026-01-03"),
+        label: "Browse records",
+        destinationUrl:
+          "https://yoyaku.io/inhouse/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: gaps })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(gaps);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        trackedDestinationUrl: "https://yoyaku.io/checkout/?payday=1",
+        secondaryDestinationUrl: "",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    // No link is recreated and none is deleted: both rows keep their slug.
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.delete).not.toHaveBeenCalled();
+    // The unchanged slot-2 row is not even rewritten.
+    expect(mockPrisma.trackedLink.update).not.toHaveBeenCalled();
+  });
+
+  it("does not rewrite a tracked link whose destination did not change", async () => {
+    // Every field is resubmitted exactly as loaded. Writing the same URL back
+    // is noise at best; here it is also the thing that would move slot 2 into
+    // slot 1 and orphan its slug.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        trackedDestinationUrl: "https://yoyaku.io/checkout/",
+        secondaryDestinationUrl: "https://yoyaku.io/pass-it-on/",
+        secondaryButtonLabel: "Offer a PAYDAY",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.delete).not.toHaveBeenCalled();
+  });
+
   it("removes the third link and deletes only its tracked link", async () => {
     mockPrisma.automation.findFirst.mockResolvedValueOnce(
       commentCampaignWith({ trackedLinks: threeLinks })

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isLinkPosition,
   linkSlotLabel,
+  linksBySlot,
   MAX_LINK_POSITIONS,
   orderTrackedLinks,
   resolveLinkSlots,
@@ -109,5 +110,72 @@ describe("link slots", () => {
     expect(linkSlotLabel("  ")).toBe("Open link");
     expect(linkSlotLabel(null)).toBe("Open link");
     expect(linkSlotLabel("Browse records")).toBe("Browse records");
+  });
+});
+
+describe("linksBySlot", () => {
+  const slotsFixture = [
+    {
+      id: "primary",
+      position: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      destinationUrl: "https://yoyaku.io/checkout/?payday=1",
+      label: "Primary campaign link",
+    },
+    {
+      id: "third",
+      position: 2,
+      createdAt: "2026-01-03T00:00:00Z",
+      destinationUrl: "https://yoyaku.io/inhouse/",
+      label: "Browse records",
+    },
+  ];
+
+  it("reads a campaign with slots 0 and 2 as primary + third, with no secondary", () => {
+    // The regression the campaign builder and the two dashboard pages hit:
+    // this list compacts to two rows, so index 1 is the THIRD link. Reading it
+    // as the secondary made the next save move it to slot 1 under a new slug,
+    // deleting the old row and its click history.
+    const slots = linksBySlot(slotsFixture);
+
+    expect(slots.primary?.id).toBe("primary");
+    expect(slots.secondary).toBeNull();
+    expect(slots.third?.id).toBe("third");
+  });
+
+  it("reads a full three-link campaign into its three slots", () => {
+    const slots = linksBySlot([
+      ...slotsFixture,
+      {
+        id: "secondary",
+        position: 1,
+        createdAt: "2026-01-02T00:00:00Z",
+        destinationUrl: "https://yoyaku.io/pass-it-on/",
+        label: "Offer a PAYDAY",
+      },
+    ]);
+
+    expect(slots.primary?.id).toBe("primary");
+    expect(slots.secondary?.id).toBe("secondary");
+    expect(slots.third?.id).toBe("third");
+  });
+
+  it("leaves every slot null when the campaign has no link", () => {
+    const slots = linksBySlot([]);
+
+    expect(slots.primary).toBeNull();
+    expect(slots.secondary).toBeNull();
+    expect(slots.third).toBeNull();
+  });
+
+  it("reads a legacy campaign's rows into slots by creation order", () => {
+    const slots = linksBySlot([
+      { id: "old1", position: null, createdAt: "2026-01-01T00:00:00Z" },
+      { id: "old2", position: null, createdAt: "2026-01-02T00:00:00Z" },
+    ]);
+
+    expect(slots.primary?.id).toBe("old1");
+    expect(slots.secondary?.id).toBe("old2");
+    expect(slots.third).toBeNull();
   });
 });

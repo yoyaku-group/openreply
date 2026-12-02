@@ -20,7 +20,7 @@ import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import { displayCatnoTag, parseCatnoTag } from "@/lib/automations/catalogue";
-import { orderTrackedLinks } from "@/lib/automations/links";
+import { linksBySlot } from "@/lib/automations/links";
 import {
   campaignStatus,
   campaignStatusClass,
@@ -344,15 +344,18 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
         setTrackedDestinationUrl(link);
         setLinkOpen(Boolean(link));
-        const orderedLinks = orderTrackedLinks(c.trackedLinks ?? []);
-        const secondLink = orderedLinks[1];
-        setSecondaryDestinationUrl(secondLink?.destinationUrl ?? "");
-        setSecondaryButtonLabel(secondLink?.label ?? "Open link");
-        setSecondLinkOpen(Boolean(secondLink?.destinationUrl));
-        const thirdLink = orderedLinks[2];
-        setThirdDestinationUrl(thirdLink?.destinationUrl ?? "");
-        setThirdButtonLabel(thirdLink?.label ?? "Open link");
-        setThirdLinkOpen(Boolean(thirdLink?.destinationUrl));
+        // Read each button by its SLOT, never by array position: a campaign
+        // holding slots 0 and 2 (secondary removed) has its third link at
+        // index 1 of the compacted list, and loading it as the secondary would
+        // make the next save move it to slot 1 under a new slug — orphaning
+        // the /r/<slug> the DMs already sent point at.
+        const slots = linksBySlot(c.trackedLinks ?? []);
+        setSecondaryDestinationUrl(slots.secondary?.destinationUrl ?? "");
+        setSecondaryButtonLabel(slots.secondary?.label ?? "Open link");
+        setSecondLinkOpen(Boolean(slots.secondary?.destinationUrl));
+        setThirdDestinationUrl(slots.third?.destinationUrl ?? "");
+        setThirdButtonLabel(slots.third?.label ?? "Open link");
+        setThirdLinkOpen(Boolean(slots.third?.destinationUrl));
         setRequireFollow(c.requireFollow ?? false);
         setFollowPromptMessage(c.followPromptMessage ?? "");
         setFollowPromptButtonLabel(

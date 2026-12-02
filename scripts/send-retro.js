@@ -36,7 +36,13 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { execFileSync } = require('child_process');
+// Pure slot resolution + the JSON query, in a module a unit test can import
+// (this script reads /opt/openreply/.env at load, so it cannot be imported).
+const { resolveSlots, linksQuery } = require(
+  path.join(__dirname, '..', 'lib', 'tracking', 'retro-links.js')
+);
 
 const env = {};
 fs.readFileSync('/opt/openreply/.env', 'utf8').split('\n').forEach(l => {
@@ -113,30 +119,10 @@ async function main() {
   //
   // Read as ONE json_agg row, never as delimited columns: a button label is
   // free text the operator types, so a label containing the delimiter would
-  // shift every field and silently drop the link from a live send.
-  const rawLinks = JSON.parse(pg(`SELECT COALESCE(json_agg(` +
-    `json_build_object('label', "label", 'destinationUrl', "destinationUrl", ` +
-    `'position', "position") ORDER BY "createdAt" ASC), '[]'::json) FROM "TrackedLink" ` +
-    `WHERE "automationId"='${AUTOMATION_ID}'`));
-  const slots = [];
-  for (const link of rawLinks) {
-    if (link.position !== null && !slots[link.position]) {
-      slots[link.position] = link;
-    }
-  }
-  for (const link of rawLinks) {
-    if (link.position !== null) continue;
-    let free = 0;
-    while (free < 3 && slots[free]) free++;
-    if (free >= 3) break;
-    slots[free] = link;
-  }
-  // Each row carries its SLOT, not its rank in this array: a campaign can hold
-  // a third link without a second one, and the campaign's own `linkButtonLabel`
-  // belongs to slot 0 only.
-  const linkRows = slots
-    .map((link, slot) => (link ? { ...link, slot } : null))
-    .filter(Boolean);
+  // shift every field and silently drop the link from a live send. Each row
+  // carries its SLOT, not its rank in this array: a campaign can hold a third
+  // link without a second one, and `linkButtonLabel` belongs to slot 0 only.
+  const linkRows = resolveSlots(JSON.parse(pg(linksQuery(AUTOMATION_ID))));
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);

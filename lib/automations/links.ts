@@ -93,6 +93,30 @@ export function resolveLinkSlots<T extends PositionedLink>(
 }
 
 /**
+ * The link filling each button slot, or null when that slot is empty.
+ *
+ * This — never `orderedLinks[1]` — is how a form must read a campaign. A
+ * compacted list cannot tell "slot 2 is the third button" from "slot 2 is the
+ * second button because slot 1 was removed", and reading it by index makes a
+ * campaign with links in slots 0 and 2 open its THIRD link as the secondary.
+ * The next save would then move that link to slot 1 under a new slug and
+ * delete the slot-2 row — killing the `/r/<old slug>` that already-sent DMs
+ * carry.
+ */
+export function linksBySlot<T extends PositionedLink>(links: readonly T[]): {
+  primary: T | null;
+  secondary: T | null;
+  third: T | null;
+} {
+  const slots = resolveLinkSlots(links);
+  return {
+    primary: slots.get(0) ?? null,
+    secondary: slots.get(1) ?? null,
+    third: slots.get(2) ?? null,
+  };
+}
+
+/**
  * Order a campaign's tracked links by slot, primary first — the order Meta
  * receives them as buttons. Surplus rows (a campaign written by an older
  * client with more than three links) sort after the known slots.
