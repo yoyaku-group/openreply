@@ -1374,8 +1374,8 @@ export async function PATCH(request: NextRequest) {
   const dmUtmCampaign = effectiveCatnoTag ?? parsed.data.name ?? existing.name;
   const applyDmUtm = existing.source !== "CALENDAR";
 
-  // Update, create, or clear each tracked link slot when its destination URL
-  // was supplied. `undefined` means "leave it alone", "" means "remove this
+  // Update, create, or clear a tracked link slot when a destination or extra
+  // button label was supplied. `undefined` leaves a field alone, "" removes a
   // link", a URL sets or moves it. Slots are resolved by identity (see
   // resolveLinkSlots): removing the secondary link of a campaign that already
   // has a third one leaves the third in slot 2 instead of shifting it up.
@@ -1406,7 +1406,8 @@ export async function PATCH(request: NextRequest) {
   ];
 
   const requestedSlots = slots.filter(
-    (slot) => slot.destinationUrl !== undefined && slot.destinationUrl !== null,
+    (slot) => typeof slot.destinationUrl === "string" ||
+      (!slot.primary && slot.label !== undefined),
   );
 
   /**
@@ -1441,20 +1442,24 @@ export async function PATCH(request: NextRequest) {
         continue;
       }
 
-      const destinationUrl = applyDmUtm
-        ? withDmUtm(slot.destinationUrl as string, dmUtmCampaign)
-        : (slot.destinationUrl as string);
+      let destinationUrl = current?.destinationUrl;
+      if (typeof slot.destinationUrl === "string") {
+        destinationUrl = applyDmUtm
+          ? withDmUtm(slot.destinationUrl, dmUtmCampaign)
+          : slot.destinationUrl;
+      }
+      if (!destinationUrl) continue;
 
       if (current) {
         // A link whose destination and title did not change is left exactly
         // as it is: rewriting it is noise, and `position` is what keeps an
         // already-sent /r/<slug> pointing at this row.
-        const nextLabel = slot.primary
+        const nextLabel = slot.primary || slot.label === undefined
           ? current.label
           : linkSlotLabel(slot.label);
         const unchanged =
           current.destinationUrl === destinationUrl &&
-          (slot.primary || (current.label ?? "") === nextLabel);
+          current.label === nextLabel;
         if (unchanged) continue;
 
         await client.trackedLink.update({

@@ -1488,6 +1488,43 @@ describe("PATCH /api/automations link slots", () => {
     expect(mockPrisma.automation.update).not.toHaveBeenCalled();
   });
 
+  it("renames the third button without changing its destination", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { thirdButtonLabel: "Find records" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+      data: { destinationUrl: threeLinks[2].destinationUrl, label: "Find records", position: 2 },
+    });
+  });
+
+  it("keeps the third button label when just its destination changes", async () => {
+    const links = [...threeLinks.slice(0, 2), { ...threeLinks[2], label: "Browse records" }];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: links })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(links);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/back-in-stock/",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+      data: expect.objectContaining({ label: "Browse records", position: 2 }),
+    });
+  });
+
   it("writes exactly today's primary update when no third link is supplied", async () => {
     mockPrisma.automation.findFirst.mockResolvedValueOnce(
       commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })

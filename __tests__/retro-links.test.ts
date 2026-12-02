@@ -75,6 +75,13 @@ describe("retro send — compatibility", () => {
         .map((button) => button.url)
     ).toEqual(["https://track.example/r/first", "https://track.example/r/second", "https://track.example/r/third"]);
   });
+
+  it("keeps all three destinations when extra labels are absent", () => {
+    expect(
+      buildRetroButtons([first, second, third], null, "https://track.example")
+        .map((button) => button.title)
+    ).toEqual(["Open link", "Open link", "Browse"]);
+  });
 });
 
 describe("retro send — button slots", () => {
