@@ -1182,31 +1182,6 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                       maxLength={20}
                       className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                     />
-                    {thirdLinkOpen ? (
-                      <div className="space-y-2 border-t border-border pt-2">
-                        <input
-                          value={thirdDestinationUrl}
-                          onChange={(e) => setThirdDestinationUrl(e.target.value)}
-                          placeholder="https://yourlink.com/third"
-                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                        />
-                        <input
-                          value={thirdButtonLabel}
-                          onChange={(e) => setThirdButtonLabel(e.target.value)}
-                          placeholder="Third button label"
-                          maxLength={20}
-                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                        />
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setThirdLinkOpen(true)}
-                        className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
-                      >
-                        + Add A Third Link
-                      </button>
-                    )}
                   </div>
                 ) : (
                   <button
@@ -1215,6 +1190,33 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
                   >
                     + Add A Second Link
+                  </button>
+                )}
+                {/* The third link keeps its own panel: a campaign can carry one
+                    without a second (the API only ever needs a destination). */}
+                {thirdLinkOpen ? (
+                  <div className="space-y-2 border-t border-border pt-2">
+                    <input
+                      value={thirdDestinationUrl}
+                      onChange={(e) => setThirdDestinationUrl(e.target.value)}
+                      placeholder="https://yourlink.com/third"
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                    />
+                    <input
+                      value={thirdButtonLabel}
+                      onChange={(e) => setThirdButtonLabel(e.target.value)}
+                      placeholder="Third button label"
+                      maxLength={20}
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setThirdLinkOpen(true)}
+                    className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
+                  >
+                    + Add A Third Link
                   </button>
                 )}
               </div>
