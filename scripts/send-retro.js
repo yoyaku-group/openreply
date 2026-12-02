@@ -106,23 +106,37 @@ async function main() {
     `JOIN "Automation" a ON a."instagramAccountId"=i.id WHERE a.id='${AUTOMATION_ID}'`);
   const dmMessage = pg(`SELECT "dmMessage" FROM "Automation" WHERE id='${AUTOMATION_ID}'`);
   // Every button slot in send order: primary (0), secondary (1), third (2).
-  // `position` is NULL on links written before the column existed; those sort
-  // by creation, which is the order this script knew when it shipped one link.
-  const linkRows = pg(`SELECT COALESCE("label",''), "destinationUrl", ` +
+  // `position` is NULL on links written before the column existed. Those take
+  // the lowest slot still free, in creation order — the same rule the app
+  // applies (lib/automations/links.ts), so a campaign that has a legacy link
+  // AND a newly added one keeps the legacy link where it always was.
+  const rawLinks = pg(`SELECT COALESCE("label",''), "destinationUrl", ` +
     `COALESCE("position"::text,'') AS pos FROM "TrackedLink" ` +
     `WHERE "automationId"='${AUTOMATION_ID}' ` +
-    `ORDER BY "position" ASC NULLS LAST, "createdAt" ASC`)
+    `ORDER BY "createdAt" ASC`)
     .split('\n').filter(Boolean)
-    .map((row, index) => {
+    .map(row => {
       const [label, destinationUrl, pos] = row.split('|');
       return {
         label,
         destinationUrl,
-        position: pos === '' ? index : parseInt(pos, 10),
+        position: pos === '' ? null : parseInt(pos, 10),
       };
-    })
-    .sort((a, b) => a.position - b.position)
-    .slice(0, 3);
+    });
+  const slots = [];
+  for (const link of rawLinks) {
+    if (link.position !== null && !slots[link.position]) {
+      slots[link.position] = link;
+    }
+  }
+  for (const link of rawLinks) {
+    if (link.position !== null) continue;
+    let free = 0;
+    while (free < 3 && slots[free]) free++;
+    if (free >= 3) break;
+    slots[free] = link;
+  }
+  const linkRows = slots.filter(Boolean);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);
