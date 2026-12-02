@@ -1465,6 +1465,29 @@ describe("PATCH /api/automations link slots", () => {
     expect(response.status).toBe(200);
   });
 
+  it("answers 409 when a concurrent edit removes the link being updated", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+    mockPrisma.trackedLink.update.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("record not found", {
+        code: "P2025",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/back-in-stock/",
+      }) as never
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "LINK_SLOT_CONFLICT" });
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
   it("writes exactly today's primary update when no third link is supplied", async () => {
     mockPrisma.automation.findFirst.mockResolvedValueOnce(
       commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })

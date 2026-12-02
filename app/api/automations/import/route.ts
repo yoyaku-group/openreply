@@ -7,7 +7,6 @@ import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { withDmUtm } from "@/lib/tracking/utm";
 import { linkSlotLabel } from "@/lib/automations/links";
 
-/** An imported link column is used only when it looks like a web URL. */
 /**
  * An imported link column is used only when it is a real, openable web URL.
  *
@@ -107,6 +106,11 @@ export async function POST(request: NextRequest) {
     }
 
     const validTrackedUrl = httpUrl(campaign.trackedUrl);
+    const validThirdUrl = httpUrl(campaign.thirdUrl);
+    if (campaign.thirdUrl?.trim() && !validThirdUrl) {
+      skipped.push({ row, reason: "third link must be a valid HTTP or HTTPS URL" });
+      continue;
+    }
     // An empty keyword column means any comment, so every imported row without
     // a word lands on the same rule the builder now defaults to.
     const matchAnyWord = campaign.keywords.length === 0;
@@ -122,7 +126,7 @@ export async function POST(request: NextRequest) {
       [
         [0, validTrackedUrl, "Primary campaign link"] as const,
         [1, httpUrl(campaign.secondaryUrl), campaign.secondaryButtonLabel] as const,
-        [2, httpUrl(campaign.thirdUrl), campaign.thirdButtonLabel] as const,
+        [2, validThirdUrl, campaign.thirdButtonLabel] as const,
       ] satisfies ReadonlyArray<
         readonly [number, string | null, string | null | undefined]
       >

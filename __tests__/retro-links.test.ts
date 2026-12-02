@@ -13,6 +13,7 @@ const {
   linksQuery,
   sqlLiteral,
   buildButtons,
+  buildRetroButtons,
   trackedUrl,
 } = require(
   "../lib/tracking/retro-links.js"
@@ -30,6 +31,11 @@ const {
     primaryLabel: string | null,
     baseUrl?: string
   ) => Array<{ type: string; title: string; url: string }>;
+  buildRetroButtons: (
+    rows: TestLink[],
+    primaryLabel: string | null,
+    baseUrl?: string
+  ) => Array<{ type: string; title: string; url: string }>;
   trackedUrl: (
     link: { slug?: string; destinationUrl: string },
     baseUrl?: string
@@ -42,6 +48,7 @@ type TestLink = {
   destinationUrl?: string;
   position?: number | null;
   createdAt?: string;
+  slug?: string;
 };
 
 type ResolvedSlot = {
@@ -50,6 +57,25 @@ type ResolvedSlot = {
   position: number | null;
   slot: number;
 };
+
+describe("retro send — compatibility", () => {
+  const first = { position: null, destinationUrl: "https://shop.example/first", slug: "first" };
+  const second = { position: null, destinationUrl: "https://shop.example/second", slug: "second" };
+  const third = { position: 2, destinationUrl: "https://shop.example/third", label: "Browse", slug: "third" };
+
+  it("keeps the previous one-button payload for a two-link legacy campaign", () => {
+    expect(buildRetroButtons([first, second], "Shop vinyl", "https://track.example")).toEqual([
+      { type: "web_url", title: "Shop vinyl", url: second.destinationUrl },
+    ]);
+  });
+
+  it("uses tracked destinations for a campaign with a third button", () => {
+    expect(
+      buildRetroButtons([first, { ...second, label: "Offer" }, third], "Shop vinyl", "https://track.example")
+        .map((button) => button.url)
+    ).toEqual(["https://track.example/r/first", "https://track.example/r/second", "https://track.example/r/third"]);
+  });
+});
 
 describe("retro send — button slots", () => {
   it("keeps a label containing a pipe intact", () => {

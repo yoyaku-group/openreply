@@ -40,7 +40,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 // Pure slot resolution + the JSON query, in a module a unit test can import
 // (this script reads /opt/openreply/.env at load, so it cannot be imported).
-const { resolveSlots, linksQuery, buildButtons } = require(
+const { linksQuery, buildRetroButtons } = require(
   path.join(__dirname, '..', 'lib', 'tracking', 'retro-links.js')
 );
 
@@ -122,14 +122,14 @@ async function main() {
   // shift every field and silently drop the link from a live send. Each row
   // carries its SLOT, not its rank in this array: a campaign can hold a third
   // link without a second one, and `linkButtonLabel` belongs to slot 0 only.
-  const linkRows = resolveSlots(JSON.parse(pg(linksQuery(AUTOMATION_ID))));
+  const linkRows = JSON.parse(pg(linksQuery(AUTOMATION_ID)));
+  const buttons = buildRetroButtons(linkRows, linkButtonLabel, env.NEXTAUTH_URL);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);
-  if (linkRows.length === 0) console.log('Link buttons: (no tracked link)');
-  linkRows.forEach(link => {
-    const title = link.slot === 0 ? linkButtonLabel : link.label;
-    console.log(`Link button ${link.slot + 1}: ${title || '(no label)'} → ${link.destinationUrl}`);
+  if (buttons.length === 0) console.log('Link buttons: (none)');
+  buttons.forEach((button, index) => {
+    console.log(`Link button ${index + 1}: ${button.title} → ${button.url}`);
   });
 
   const token = decryptToken(accessTokenEnc, env.ENCRYPTION_KEY);
@@ -187,12 +187,6 @@ async function main() {
 
   const realSend = sendMode || canary !== null;
   console.log(`Will ${realSend ? 'SEND' : 'preview'}: ${toSend.length} DM(s)\n`);
-
-  // One web_url button per link slot, in campaign order. A link with no label
-  // yields NO button, which is what this script did before the third link
-  // existed (`destinationUrl && linkButtonLabel`): inventing a title would
-  // change what an existing campaign sends.
-  const buttons = buildButtons(linkRows, linkButtonLabel, env.NEXTAUTH_URL);
 
   let sent = 0, failed = 0;
   for (const t of toSend) {

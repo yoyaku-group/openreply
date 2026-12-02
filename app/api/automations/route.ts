@@ -1625,7 +1625,7 @@ export async function PATCH(request: NextRequest) {
       });
     }
   } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
+    if (!isUniqueViolation(error) && !isMissingRecord(error)) throw error;
     return NextResponse.json(
       {
         success: false,

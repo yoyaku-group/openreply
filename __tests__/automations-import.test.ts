@@ -151,7 +151,7 @@ describe("POST /api/automations/import link slots", () => {
     expect(createArgs.data.trackedLinks.create[0].position).toBe(0);
   });
 
-  it("skips an extra column that is not a web URL", async () => {
+  it("skips the campaign with a row error when its third URL is invalid", async () => {
     const response = await POST(
       request([
         {
@@ -165,8 +165,10 @@ describe("POST /api/automations/import link slots", () => {
     );
 
     expect(response.status).toBe(200);
-    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
-    expect(createArgs.data.trackedLinks.create).toHaveLength(1);
+    expect(await response.json()).toMatchObject({
+      data: { created: [], skipped: [{ row: 1, reason: expect.stringContaining("third link") }] },
+    });
+    expect(mockPrisma.automation.create).not.toHaveBeenCalled();
   });
 
   it("keeps a secondary link without a third one exactly as before", async () => {
@@ -211,9 +213,8 @@ describe("POST /api/automations/import destination shape", () => {
     );
 
     expect(response.status).toBe(200);
-    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
-    // Neither the primary nor the third became a link.
-    expect(createArgs.data.trackedLinks).toBeUndefined();
+    expect(await response.json()).toMatchObject({ data: { created: [], skipped: [{ row: 1 }] } });
+    expect(mockPrisma.automation.create).not.toHaveBeenCalled();
   });
 
   it("rejects a non-http scheme even when it parses", async () => {
@@ -229,8 +230,8 @@ describe("POST /api/automations/import destination shape", () => {
     );
 
     expect(response.status).toBe(200);
-    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
-    expect(createArgs.data.trackedLinks).toBeUndefined();
+    expect(await response.json()).toMatchObject({ data: { created: [], skipped: [{ row: 1 }] } });
+    expect(mockPrisma.automation.create).not.toHaveBeenCalled();
   });
 
   it("keeps a well-formed third link", async () => {
