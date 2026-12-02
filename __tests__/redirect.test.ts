@@ -34,7 +34,8 @@ const trackedLink = {
 
 async function redirectTo(
   url: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  slug = "abc123"
 ): Promise<Response> {
   return GET(
     new NextRequest(url, {
@@ -45,7 +46,7 @@ async function redirectTo(
         ...headers,
       },
     }) as Parameters<typeof GET>[0],
-    { params: Promise.resolve({ slug: "abc123" }) }
+    { params: Promise.resolve({ slug }) }
   );
 }
 
@@ -187,4 +188,66 @@ describe("tracked link redirect route — DM attribution", () => {
     expect(mockPrisma.dmLog.findUnique).not.toHaveBeenCalled();
   });
 
+});
+
+describe("tracked link redirect route — third button", () => {
+  it("attributes a click on the third link to the third link itself", async () => {
+    // Three links on one campaign: each has its own slug, so a tap on the
+    // third one must credit the third row and not the primary's.
+    mockPrisma.trackedLink.findUnique.mockResolvedValue({
+      id: "link_third",
+      workspaceId: "workspace_123",
+      automationId: "automation_123",
+      destinationUrl: "https://yoyaku.io/inhouse/",
+      automation: { instagramAccountId: "instagram_account_123" },
+    });
+
+    const response = await redirectTo(
+      "https://manychat-alternative.com/r/thirdslug",
+      {},
+      "thirdslug"
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("https://yoyaku.io/inhouse/");
+    // The third link resolves by its own slug, exactly like the first two.
+    expect(mockPrisma.trackedLink.findUnique.mock.calls[0][0].where).toEqual({
+      slug: "thirdslug",
+    });
+    expect(mockPrisma.linkClick.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        automationId: "automation_123",
+        trackedLinkId: "link_third",
+      }),
+    });
+  });
+
+  it("attributes a third-link click to its tracked link and to the DM", async () => {
+    mockPrisma.trackedLink.findUnique.mockResolvedValue({
+      id: "link_third",
+      workspaceId: "workspace_123",
+      automationId: "automation_123",
+      destinationUrl: "https://yoyaku.io/inhouse/",
+      automation: { instagramAccountId: "instagram_account_123" },
+    });
+    mockPrisma.dmLog.findUnique.mockResolvedValue({
+      id: "dmlog_123",
+      workspaceId: "workspace_123",
+    });
+
+    const response = await redirectTo(
+      "https://manychat-alternative.com/r/thirdslug?d=dmlog_123",
+      {},
+      "thirdslug"
+    );
+
+    expect(mockPrisma.linkClick.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        trackedLinkId: "link_third",
+        dmLogId: "dmlog_123",
+      }),
+    });
+    const location = new URL(response.headers.get("location") as string);
+    expect(location.searchParams.get("utm_content")).toBe("dm-dmlog_123");
+  });
 });

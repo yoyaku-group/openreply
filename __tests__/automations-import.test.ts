@@ -93,3 +93,102 @@ describe("POST /api/automations/import matcher", () => {
     });
   });
 });
+
+describe("POST /api/automations/import link slots", () => {
+  it("imports the three links in slot order", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://yoyaku.io/checkout/?payday=1",
+          secondaryUrl: "https://yoyaku.io/pass-it-on/",
+          secondaryButtonLabel: "Offer a PAYDAY",
+          thirdUrl: "https://yoyaku.io/inhouse/",
+          thirdButtonLabel: "Browse records",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toEqual([
+      expect.objectContaining({
+        label: "Primary campaign link",
+        position: 0,
+        destinationUrl:
+          "https://yoyaku.io/checkout/?payday=1&utm_source=instagram&utm_medium=dm&utm_campaign=payday",
+      }),
+      expect.objectContaining({
+        label: "Offer a PAYDAY",
+        position: 1,
+        destinationUrl:
+          "https://yoyaku.io/pass-it-on/?utm_source=instagram&utm_medium=dm&utm_campaign=payday",
+      }),
+      expect.objectContaining({
+        label: "Browse records",
+        position: 2,
+        destinationUrl:
+          "https://yoyaku.io/inhouse/?utm_source=instagram&utm_medium=dm&utm_campaign=payday",
+      }),
+    ]);
+  });
+
+  it("imports exactly one link when the row has no extra columns", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://yoyaku.io/checkout/?payday=1",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toHaveLength(1);
+    expect(createArgs.data.trackedLinks.create[0].position).toBe(0);
+  });
+
+  it("skips an extra column that is not a web URL", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://yoyaku.io/checkout/?payday=1",
+          thirdUrl: "browse the shop",
+          thirdButtonLabel: "Browse records",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toHaveLength(1);
+  });
+
+  it("keeps a secondary link without a third one exactly as before", async () => {
+    const response = await POST(
+      request([
+        {
+          ...baseRow,
+          name: "PAYDAY",
+          trackedUrl: "https://yoyaku.io/checkout/?payday=1",
+          secondaryUrl: "https://yoyaku.io/pass-it-on/",
+          secondaryButtonLabel: "Offer a PAYDAY",
+        },
+      ]) as never
+    );
+
+    expect(response.status).toBe(200);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(
+      createArgs.data.trackedLinks.create.map(
+        (link: { position: number }) => link.position
+      )
+    ).toEqual([0, 1]);
+    expect(createArgs.data.trackedLinks.create[1].label).toBe("Offer a PAYDAY");
+  });
+});

@@ -383,6 +383,8 @@ describe("DM Worker — Full Pipeline", () => {
             slug: true,
             label: true,
             destinationUrl: true,
+            position: true,
+            createdAt: true,
           },
           orderBy: { createdAt: "asc" },
         },
@@ -854,6 +856,145 @@ describe("DM Worker — Full Pipeline", () => {
 
     // Primary button title comes from linkButtonLabel; the second from its
     // own stored label. Both point at their tracked /r/<slug> URLs.
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Here is the offer:",
+      [
+        { title: "Get offer", url: "http://localhost:3000/r/abc123" },
+        { title: "Book a call", url: "http://localhost:3000/r/def456" },
+      ]
+    );
+  });
+
+  it("should deliver three tracked links as three web_url buttons, in slot order", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Pick one: {link}",
+        linkButtonLabel: "Get my PAYDAY",
+        trackedLinks: [
+          {
+            slug: "aaa111",
+            label: "Primary campaign link",
+            destinationUrl: "https://yoyaku.io/checkout/?payday=1",
+            position: 0,
+            createdAt: new Date("2026-01-01"),
+          },
+          {
+            slug: "bbb222",
+            label: "Offer a PAYDAY",
+            destinationUrl: "https://yoyaku.io/pass-it-on/",
+            position: 1,
+            createdAt: new Date("2026-01-02"),
+          },
+          {
+            slug: "ccc333",
+            label: "Browse records",
+            destinationUrl: "https://yoyaku.io/inhouse/",
+            position: 2,
+            createdAt: new Date("2026-01-03"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    // Primary, secondary, third — each on its own tracked /r/<slug> URL.
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Pick one:",
+      [
+        { title: "Get my PAYDAY", url: "http://localhost:3000/r/aaa111" },
+        { title: "Offer a PAYDAY", url: "http://localhost:3000/r/bbb222" },
+        { title: "Browse records", url: "http://localhost:3000/r/ccc333" },
+      ]
+    );
+  });
+
+  it("should keep the button order when the rows were created out of order", async () => {
+    // A third link added later must not jump ahead of the primary because of
+    // its creation time: the slot decides.
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Pick one: {link}",
+        linkButtonLabel: "Get my PAYDAY",
+        trackedLinks: [
+          {
+            slug: "ccc333",
+            label: "Browse records",
+            destinationUrl: "https://yoyaku.io/inhouse/",
+            position: 2,
+            createdAt: new Date("2025-12-01"),
+          },
+          {
+            slug: "aaa111",
+            label: "Primary campaign link",
+            destinationUrl: "https://yoyaku.io/checkout/?payday=1",
+            position: 0,
+            createdAt: new Date("2026-01-02"),
+          },
+          {
+            slug: "bbb222",
+            label: "Offer a PAYDAY",
+            destinationUrl: "https://yoyaku.io/pass-it-on/",
+            position: 1,
+            createdAt: new Date("2026-01-03"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Pick one:",
+      [
+        { title: "Get my PAYDAY", url: "http://localhost:3000/r/aaa111" },
+        { title: "Offer a PAYDAY", url: "http://localhost:3000/r/bbb222" },
+        { title: "Browse records", url: "http://localhost:3000/r/ccc333" },
+      ]
+    );
+  });
+
+  it("should send a two-link campaign exactly as before (no third button)", async () => {
+    // No `position` at all: these rows are written the way every existing
+    // campaign's links were, and their creation order is the button order.
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Here is the offer: {link}",
+        linkButtonLabel: "Get offer",
+        trackedLinks: [
+          {
+            slug: "abc123",
+            label: "Primary campaign link",
+            destinationUrl: "https://example.com",
+            createdAt: new Date("2026-01-01"),
+          },
+          {
+            slug: "def456",
+            label: "Book a call",
+            destinationUrl: "https://example.com/book",
+            createdAt: new Date("2026-01-02"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
     expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
       "decrypted_token",
       "ig_456",
