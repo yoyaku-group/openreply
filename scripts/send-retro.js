@@ -131,14 +131,19 @@ async function main() {
     if (free >= 3) break;
     slots[free] = link;
   }
-  const linkRows = slots.filter(Boolean).slice(0, 3);
+  // Each row carries its SLOT, not its rank in this array: a campaign can hold
+  // a third link without a second one, and the campaign's own `linkButtonLabel`
+  // belongs to slot 0 only.
+  const linkRows = slots
+    .map((link, slot) => (link ? { ...link, slot } : null))
+    .filter(Boolean);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);
   if (linkRows.length === 0) console.log('Link buttons: (no tracked link)');
-  linkRows.forEach((link, index) => {
-    const title = index === 0 ? linkButtonLabel : link.label;
-    console.log(`Link button ${index + 1}: ${title || '(no label)'} → ${link.destinationUrl}`);
+  linkRows.forEach(link => {
+    const title = link.slot === 0 ? linkButtonLabel : link.label;
+    console.log(`Link button ${link.slot + 1}: ${title || '(no label)'} → ${link.destinationUrl}`);
   });
 
   const token = decryptToken(accessTokenEnc, env.ENCRYPTION_KEY);
@@ -200,9 +205,9 @@ async function main() {
   // One web_url button per link slot, in campaign order. Meta caps a button
   // template at 3 buttons and each title at 20 characters. A campaign with a
   // single link keeps sending exactly the one button it sends today.
-  const buttons = linkRows.slice(0, 3).map((link, index) => ({
+  const buttons = linkRows.map(link => ({
     type: 'web_url',
-    title: ((index === 0 ? linkButtonLabel : link.label) || 'Open link').slice(0, 20),
+    title: ((link.slot === 0 ? linkButtonLabel : link.label) || 'Open link').slice(0, 20),
     url: link.destinationUrl,
   }));
 

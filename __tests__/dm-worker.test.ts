@@ -967,6 +967,81 @@ describe("DM Worker — Full Pipeline", () => {
     );
   });
 
+  it("keeps the campaign's primary label on slot 0 when there is no second link", async () => {
+    // A campaign can carry a third link without a second one. The first button
+    // sent is then slot 2's link, and it must keep ITS OWN title — the
+    // campaign's `linkButtonLabel` belongs to slot 0 alone.
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Pick one: {link}",
+        linkButtonLabel: "Get my PAYDAY",
+        trackedLinks: [
+          {
+            slug: "aaa111",
+            label: "Primary campaign link",
+            destinationUrl: "https://yoyaku.io/checkout/?payday=1",
+            position: 0,
+            createdAt: new Date("2026-01-01"),
+          },
+          {
+            slug: "ccc333",
+            label: "Browse records",
+            destinationUrl: "https://yoyaku.io/inhouse/",
+            position: 2,
+            createdAt: new Date("2026-01-03"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Pick one:",
+      [
+        { title: "Get my PAYDAY", url: "http://localhost:3000/r/aaa111" },
+        { title: "Browse records", url: "http://localhost:3000/r/ccc333" },
+      ]
+    );
+  });
+
+  it("does not put the primary label on a lower slot when slot 0 is absent", async () => {
+    // Only slot 2 exists: the button must use its stored label, never the
+    // campaign's primary label.
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        dmMessage: "Hey {username}! Pick one: {link}",
+        linkButtonLabel: "Get my PAYDAY",
+        trackedLinks: [
+          {
+            slug: "ccc333",
+            label: "Browse records",
+            destinationUrl: "https://yoyaku.io/inhouse/",
+            position: 2,
+            createdAt: new Date("2026-01-03"),
+          },
+        ],
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Pick one:",
+      [{ title: "Browse records", url: "http://localhost:3000/r/ccc333" }]
+    );
+  });
+
   it("should send a two-link campaign exactly as before (no third button)", async () => {
     // No `position` at all: these rows are written the way every existing
     // campaign's links were, and their creation order is the button order.

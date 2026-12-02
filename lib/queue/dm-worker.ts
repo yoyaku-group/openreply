@@ -33,6 +33,7 @@ import { matchInboundDmAutomations } from "@/lib/automations/inbound-dm";
 import {
   MAX_LINK_POSITIONS,
   orderTrackedLinks,
+  resolveLinkSlots,
 } from "@/lib/automations/links";
 import { bindPendingAutomationsForMedia } from "@/lib/release-sync/attach-pending-automations";
 import { ingestSavInboundEvent } from "@/lib/sav/service";
@@ -89,12 +90,21 @@ function buildLinkButtons(
   primaryLabel: string | null,
   dmLogId?: string | null
 ): { title: string; url: string }[] {
+  // Which link is the primary comes from its SLOT, never from its rank in this
+  // array: a campaign can carry a third link without a second one, and the
+  // first button sent would then not be slot 0. Reading position 0 keeps the
+  // campaign's own `linkButtonLabel` on the primary and every other button on
+  // the title it stores.
+  const slots = resolveLinkSlots(trackedLinks);
+  const primary = slots.get(0);
   return orderTrackedLinks(trackedLinks)
     .slice(0, MAX_LINK_POSITIONS)
-    .map((link, index) => ({
+    .map((link) => ({
       url: buildTrackedUrl(link.slug, undefined, dmLogId),
       title:
-        (index === 0 ? primaryLabel : link.label) || link.label || "Open link",
+        (primary && link === primary ? primaryLabel : null) ||
+        link.label ||
+        "Open link",
     }));
 }
 

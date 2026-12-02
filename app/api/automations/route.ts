@@ -1524,47 +1524,46 @@ export async function PATCH(request: NextRequest) {
     (slot) => slot.destinationUrl !== undefined && slot.destinationUrl !== null,
   );
   if (requestedSlots.length > 0) {
-    // Resolve every slot from one read of the campaign's links, then apply the
-    // requested writes in order so the map never goes stale mid-loop.
-    const resolved = resolveLinkSlots(
-      await prisma.trackedLink.findMany({ where: { automationId } }),
-    );
+    const write = async (client: Prisma.TransactionClient) => {
+      // Resolve every slot from one read of the campaign's links, then apply
+      // the requested writes in order so the map never goes stale mid-loop.
+      const resolved = resolveLinkSlots(
+        await client.trackedLink.findMany({ where: { automationId } }),
+      );
 
-    for (const slot of requestedSlots) {
-      const current = resolved.get(slot.position);
+      for (const slot of requestedSlots) {
+        const current = resolved.get(slot.position);
 
-      if (slot.destinationUrl === "") {
-        if (current) {
-          await prisma.trackedLink.delete({ where: { id: current.id } });
-          resolved.delete(slot.position);
+        if (slot.destinationUrl === "") {
+          if (current) {
+            await client.trackedLink.delete({ where: { id: current.id } });
+            resolved.delete(slot.position);
+          }
+          continue;
         }
-        continue;
-      }
 
-      const destinationUrl = applyDmUtm
-        ? withDmUtm(slot.destinationUrl as string, dmUtmCampaign)
-        : (slot.destinationUrl as string);
+        const destinationUrl = applyDmUtm
+          ? withDmUtm(slot.destinationUrl as string, dmUtmCampaign)
+          : (slot.destinationUrl as string);
 
-      if (current) {
-        await prisma.trackedLink.update({
-          where: { id: current.id },
-          data: slot.primary
-            ? { destinationUrl, position: slot.position }
-            : {
-                destinationUrl,
-                label: linkSlotLabel(slot.label),
-                position: slot.position,
-              },
-        });
-        continue;
-      }
+        if (current) {
+          await client.trackedLink.update({
+            where: { id: current.id },
+            data: slot.primary
+              ? { destinationUrl, position: slot.position }
+              : {
+                  destinationUrl,
+                  label: linkSlotLabel(slot.label),
+                  position: slot.position,
+                },
+          });
+          continue;
+        }
 
-      // The unique index on (automationId, position) makes this the loser of a
-      // race when a concurrent edit claimed the same slot first. Answer with a
-      // conflict so the dashboard can reload, rather than a 500 or two links
-      // sharing one button.
-      const created = await prisma.trackedLink
-        .create({
+        // A unique index on (automationId, position) refuses a second link on
+        // one slot, which is exactly the race two concurrent edits run: each
+        // reads an empty slot and each tries to fill it.
+        const created = await client.trackedLink.create({
           data: {
             workspaceId,
             automationId,
@@ -1575,23 +1574,27 @@ export async function PATCH(request: NextRequest) {
             destinationUrl,
             position: slot.position,
           },
-        })
-        .catch((error: unknown) => {
-          if (isUniqueViolation(error)) return null;
-          throw error;
         });
-      if (!created) {
-        return NextResponse.json(
-          {
-            success: false,
-            code: "LINK_SLOT_CONFLICT",
-            error:
-              "This campaign's buttons were changed by another edit at the same time. Reload the campaign and try again.",
-          },
-          { status: 409 },
-        );
+        resolved.set(slot.position, created);
       }
-      resolved.set(slot.position, created);
+    };
+
+    // All three slots move together: a PATCH that loses a race on the third
+    // link must not leave the primary already rewritten on a campaign whose
+    // edit was refused.
+    try {
+      await prisma.$transaction(write);
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      return NextResponse.json(
+        {
+          success: false,
+          code: "LINK_SLOT_CONFLICT",
+          error:
+            "This campaign's buttons were changed by another edit at the same time. Reload the campaign and try again.",
+        },
+        { status: 409 },
+      );
     }
   }
 
