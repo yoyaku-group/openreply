@@ -17,6 +17,7 @@ import {
   campaignStatusClass,
 } from "@/lib/automations/status";
 import { displayCatnoTag } from "@/lib/automations/catalogue";
+import { linksBySlot } from "@/lib/automations/links";
 import { formatCtr } from "@/lib/tracking/analytics";
 
 interface Campaign {
@@ -48,7 +49,12 @@ interface Campaign {
   instagramAccount: { username: string };
   source?: string | null;
   lifecycle?: string | null;
-  trackedLinks?: { destinationUrl: string; label?: string | null }[];
+  trackedLinks?: {
+    destinationUrl: string;
+    label?: string | null;
+    position?: number | null;
+    createdAt?: string;
+  }[];
   analytics: {
     sent: number;
     skipped: number;
@@ -162,8 +168,13 @@ export default function CampaignDetailPage() {
       : campaign.publicReplyMessage
         ? [campaign.publicReplyMessage]
         : [];
-  const hasLink = Boolean(campaign.trackedLinks?.[0]?.destinationUrl);
-  const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
+  // Buttons by SLOT, never by array index: a campaign holding slots 0 and 2
+  // has its third link at index 1, and reading it there would show the third
+  // button's label on the secondary row.
+  const slots = linksBySlot(campaign.trackedLinks ?? []);
+  const hasLink = Boolean(slots.primary?.destinationUrl);
+  const hasSecondLink = Boolean(slots.secondary?.destinationUrl);
+  const hasThirdLink = Boolean(slots.third?.destinationUrl);
   const status = campaignStatus(campaign);
   const catalogueDisplay = displayCatnoTag(campaign.catnoTag);
 
@@ -283,9 +294,10 @@ export default function CampaignDetailPage() {
             <FieldBox>{campaign.linkButtonLabel || "Open link"}</FieldBox>
           )}
           {hasSecondLink && (
-            <FieldBox>
-              {campaign.trackedLinks?.[1]?.label || "Open link"}
-            </FieldBox>
+            <FieldBox>{slots.secondary?.label || "Open link"}</FieldBox>
+          )}
+          {hasThirdLink && (
+            <FieldBox>{slots.third?.label || "Open link"}</FieldBox>
           )}
         </Summary>
       </div>
@@ -364,9 +376,9 @@ export default function CampaignDetailPage() {
             hasLink={hasLink}
             linkButtonLabel={campaign.linkButtonLabel ?? "Open link"}
             hasSecondLink={hasSecondLink}
-            secondLinkButtonLabel={
-              campaign.trackedLinks?.[1]?.label ?? "Open link"
-            }
+            secondLinkButtonLabel={slots.secondary?.label ?? "Open link"}
+            hasThirdLink={hasThirdLink}
+            thirdLinkButtonLabel={slots.third?.label ?? "Open link"}
             requireFollow={campaign.requireFollow}
             followPromptMessage={campaign.followPromptMessage ?? ""}
             followPromptButtonLabel={

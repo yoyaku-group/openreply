@@ -5,6 +5,7 @@ import {
   summarizeDmStatuses,
 } from "@/lib/tracking/analytics";
 import { buildReportUrl, isReportBranded } from "@/lib/reports/share";
+import { orderTrackedLinks } from "@/lib/automations/links";
 
 function getHostname(url: string) {
   try {
@@ -58,6 +59,8 @@ export async function getCampaignReportBySlug(shareSlug: string) {
           id: true,
           slug: true,
           destinationUrl: true,
+          position: true,
+          createdAt: true,
           _count: { select: { clicks: true } },
         },
         orderBy: { createdAt: "asc" },
@@ -195,7 +198,9 @@ export async function getCampaignReportBySlug(shareSlug: string) {
     },
     topKeywords,
     daily,
-    trackedLinks: automation.trackedLinks.map((link) => ({
+    // Button order, primary first — each link's clicks stay attributed to the
+    // link that was actually tapped.
+    trackedLinks: orderTrackedLinks(automation.trackedLinks).map((link) => ({
       slug: link.slug,
       destinationHost: getHostname(link.destinationUrl),
       clicks: link._count.clicks,

@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import { readCache, writeCache } from "@/lib/client-cache";
 import { formatCtr } from "@/lib/tracking/analytics";
+import { linksBySlot } from "@/lib/automations/links";
 import {
   campaignStatus,
   campaignStatusClass,
@@ -60,6 +61,8 @@ interface Campaign {
     label: string | null;
     destinationUrl: string;
     trackedUrl: string;
+    position: number | null;
+    createdAt: string;
     _count: { clicks: number };
   }>;
   analytics: {
@@ -258,6 +261,7 @@ export default function CampaignsPage() {
 
   async function duplicateAutomation(auto: Campaign) {
     setMenuOpenId(null);
+    const slots = linksBySlot(auto.trackedLinks ?? []);
     const specific =
       auto.triggerType === "COMMENT" &&
       !auto.matchAnyPost &&
@@ -284,9 +288,13 @@ export default function CampaignsPage() {
           linkButtonLabel: auto.linkButtonLabel,
           publicReplyEnabled: auto.publicReplyEnabled,
           publicReplyMessages: auto.publicReplyMessages,
-          trackedDestinationUrl: auto.trackedLinks[0]?.destinationUrl ?? "",
-          secondaryDestinationUrl: auto.trackedLinks[1]?.destinationUrl ?? "",
-          secondaryButtonLabel: auto.trackedLinks[1]?.label ?? "Open link",
+          // Slots, not indexes: duplicating a campaign that holds slots 0 and
+          // 2 must not copy its third link into the secondary field.
+          trackedDestinationUrl: slots.primary?.destinationUrl ?? "",
+          secondaryDestinationUrl: slots.secondary?.destinationUrl ?? "",
+          secondaryButtonLabel: slots.secondary?.label ?? "Open link",
+          thirdDestinationUrl: slots.third?.destinationUrl ?? "",
+          thirdButtonLabel: slots.third?.label ?? "Open link",
           requireFollow: auto.requireFollow,
           followPromptMessage: auto.followPromptMessage,
           followPromptButtonLabel: auto.followPromptButtonLabel,
@@ -522,7 +530,7 @@ export default function CampaignsPage() {
                   )}
                   {auto.trackedLinks.length >= 2 && (
                     <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
-                      2 links
+                      {auto.trackedLinks.length} links
                     </span>
                   )}
                 </div>

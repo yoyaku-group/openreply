@@ -36,7 +36,13 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { execFileSync } = require('child_process');
+// Pure slot resolution + the JSON query, in a module a unit test can import
+// (this script reads /opt/openreply/.env at load, so it cannot be imported).
+const { linksQuery, buildRetroButtons } = require(
+  path.join(__dirname, '..', 'lib', 'tracking', 'retro-links.js')
+);
 
 const env = {};
 fs.readFileSync('/opt/openreply/.env', 'utf8').split('\n').forEach(l => {
@@ -105,11 +111,26 @@ async function main() {
   const accessTokenEnc = pg(`SELECT i."accessToken" FROM "InstagramAccount" i ` +
     `JOIN "Automation" a ON a."instagramAccountId"=i.id WHERE a.id='${AUTOMATION_ID}'`);
   const dmMessage = pg(`SELECT "dmMessage" FROM "Automation" WHERE id='${AUTOMATION_ID}'`);
-  const destinationUrl = pg(`SELECT "destinationUrl" FROM "TrackedLink" WHERE "automationId"='${AUTOMATION_ID}' ORDER BY "createdAt" DESC LIMIT 1`);
+  // Every button slot in send order: primary (0), secondary (1), third (2).
+  // `position` is NULL on links written before the column existed. Those take
+  // the lowest slot still free, in creation order — the same rule the app
+  // applies (lib/automations/links.ts), so a campaign that has a legacy link
+  // AND a newly added one keeps the legacy link where it always was.
+  //
+  // Read as ONE json_agg row, never as delimited columns: a button label is
+  // free text the operator types, so a label containing the delimiter would
+  // shift every field and silently drop the link from a live send. Each row
+  // carries its SLOT, not its rank in this array: a campaign can hold a third
+  // link without a second one, and `linkButtonLabel` belongs to slot 0 only.
+  const linkRows = JSON.parse(pg(linksQuery(AUTOMATION_ID)));
+  const buttons = buildRetroButtons(linkRows, linkButtonLabel, env.NEXTAUTH_URL);
 
   console.log(`Automation: ${name}`);
   console.log(`Account: @${username} (${igSid})  Post: ${postId}`);
-  console.log(`Link button: ${linkButtonLabel || '(none)'} → ${destinationUrl || '(no tracked link)'}`);
+  if (buttons.length === 0) console.log('Link buttons: (none)');
+  buttons.forEach((button, index) => {
+    console.log(`Link button ${index + 1}: ${button.title} → ${button.url}`);
+  });
 
   const token = decryptToken(accessTokenEnc, env.ENCRYPTION_KEY);
 
@@ -166,11 +187,6 @@ async function main() {
 
   const realSend = sendMode || canary !== null;
   console.log(`Will ${realSend ? 'SEND' : 'preview'}: ${toSend.length} DM(s)\n`);
-
-  const buttons = [];
-  if (destinationUrl && linkButtonLabel) {
-    buttons.push({ type: 'web_url', title: linkButtonLabel.slice(0, 20), url: destinationUrl });
-  }
 
   let sent = 0, failed = 0;
   for (const t of toSend) {

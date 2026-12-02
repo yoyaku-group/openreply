@@ -5,6 +5,25 @@ import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import { generateReportShareSlug } from "@/lib/reports/share";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { withDmUtm } from "@/lib/tracking/utm";
+import { linkSlotLabel } from "@/lib/automations/links";
+
+/**
+ * An imported link column is used only when it is a real, openable web URL.
+ *
+ * A prefix test alone accepts `https://`, which has no host: that would publish
+ * a DM button nobody can open. The schema's `z.string().url()` makes the same
+ * demand on the dashboard path, so both entry points agree.
+ */
+function httpUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname ? value : null;
+  } catch {
+    return null;
+  }
+}
 import {
   canManageCampaigns,
   getCurrentWorkspaceContext,
@@ -20,6 +39,11 @@ const campaignSchema = z.object({
   goal: z.string().max(120).optional().nullable(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   trackedUrl: z.string().optional().nullable(),
+  // Optional extra DM buttons, imported exactly like the first link.
+  secondaryUrl: z.string().optional().nullable(),
+  secondaryButtonLabel: z.string().max(20).optional().nullable(),
+  thirdUrl: z.string().optional().nullable(),
+  thirdButtonLabel: z.string().max(20).optional().nullable(),
   wholeWordMatch: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true),
 });
@@ -81,10 +105,12 @@ export async function POST(request: NextRequest) {
       continue;
     }
 
-    const validTrackedUrl =
-      campaign.trackedUrl && /^https?:\/\//i.test(campaign.trackedUrl)
-        ? campaign.trackedUrl
-        : null;
+    const validTrackedUrl = httpUrl(campaign.trackedUrl);
+    const validThirdUrl = httpUrl(campaign.thirdUrl);
+    if (campaign.thirdUrl?.trim() && !validThirdUrl) {
+      skipped.push({ row, reason: "third link must be a valid HTTP or HTTPS URL" });
+      continue;
+    }
     // An empty keyword column means any comment, so every imported row without
     // a word lands on the same rule the builder now defaults to.
     const matchAnyWord = campaign.keywords.length === 0;
@@ -94,6 +120,29 @@ export async function POST(request: NextRequest) {
         ? "Imported: any comment"
         : `Imported: ${campaign.keywords[0]}`);
     const publicReply = (campaign.publicReplyMessage ?? "").trim();
+    // Imported rows carry no catalogue reference, so the UTM campaign is a
+    // slug of the row name — the same tag every imported link gets.
+    const linkCreates = (
+      [
+        [0, validTrackedUrl, "Primary campaign link"] as const,
+        [1, httpUrl(campaign.secondaryUrl), campaign.secondaryButtonLabel] as const,
+        [2, validThirdUrl, campaign.thirdButtonLabel] as const,
+      ] satisfies ReadonlyArray<
+        readonly [number, string | null, string | null | undefined]
+      >
+    ).flatMap(([position, url, label]) =>
+      url
+        ? [
+            {
+              workspaceId: context.workspaceId,
+              slug: generateTrackedLinkSlug(),
+              label: position === 0 ? "Primary campaign link" : linkSlotLabel(label),
+              destinationUrl: withDmUtm(url, name),
+              position,
+            },
+          ]
+        : [],
+    );
 
     await prisma.automation.create({
       data: {
@@ -111,19 +160,8 @@ export async function POST(request: NextRequest) {
         workspaceId: context.workspaceId,
         instagramAccountId: account.id,
         reportShareSlug: generateReportShareSlug(),
-        ...(validTrackedUrl
-          ? {
-              trackedLinks: {
-                create: {
-                  workspaceId: context.workspaceId,
-                  slug: generateTrackedLinkSlug(),
-                  label: "Primary campaign link",
-                  // Imported rows carry no catalogue reference, so the UTM
-                  // campaign is a slug of the row name.
-                  destinationUrl: withDmUtm(validTrackedUrl, name),
-                },
-              },
-            }
+        ...(linkCreates.length > 0
+          ? { trackedLinks: { create: linkCreates } }
           : {}),
       },
     });

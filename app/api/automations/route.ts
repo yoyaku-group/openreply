@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { Prisma } from "@/app/generated/prisma/client";
+import { Prisma } from "@/app/generated/prisma/client";
 import {
   createAutomationSchema,
   updateAutomationSchema,
@@ -13,6 +13,12 @@ import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { withDmUtm } from "@/lib/tracking/utm";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
 import { normalizeInboundDmKeywords } from "@/lib/automations/inbound-dm";
+import {
+  linkSlotLabel,
+  orderTrackedLinks,
+  resolveLinkSlots,
+  type LinkPosition,
+} from "@/lib/automations/links";
 import {
   catnoTagsEqual,
   findActivePostCatalogueConflict,
@@ -425,6 +431,8 @@ export async function GET(request: NextRequest) {
           slug: true,
           label: true,
           destinationUrl: true,
+          position: true,
+          createdAt: true,
           _count: { select: { clicks: true } },
         },
         orderBy: { createdAt: "asc" },
@@ -549,10 +557,13 @@ export async function GET(request: NextRequest) {
 
         return {
           ...automation,
-          trackedLinks: automation.trackedLinks.map((link) => ({
-            ...link,
-            trackedUrl: buildTrackedUrl(link.slug),
-          })),
+          // Button order, primary first, whatever the rows' creation order.
+          trackedLinks: orderTrackedLinks(automation.trackedLinks).map(
+            (link) => ({
+              ...link,
+              trackedUrl: buildTrackedUrl(link.slug),
+            }),
+          ),
           reportUrl: automation.reportShareSlug
             ? buildReportUrl(automation.reportShareSlug)
             : null,
@@ -738,19 +749,23 @@ export async function POST(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
+    thirdDestinationUrl,
+    thirdButtonLabel,
   } = parsed.data;
 
   // Tracked-link destinations carry DM UTM tags (automation playbook rule 4):
   // the lower-case catalogue reference when there is one, otherwise the name.
   const dmUtmCampaign = catnoTag ?? parsed.data.name;
 
-  // The primary link's button title comes from `linkButtonLabel`; the second
-  // link stores its own button title in the tracked link's `label` field.
+  // The primary link's button title comes from `linkButtonLabel`; each extra
+  // link stores its own button title in the tracked link's `label` field, and
+  // its slot (0/1/2) in `position` so the button order survives an edit.
   const linkCreates: {
     workspaceId: string;
     slug: string;
     label: string;
     destinationUrl: string;
+    position: number;
   }[] = [];
   if (trackedDestinationUrl) {
     linkCreates.push({
@@ -758,14 +773,25 @@ export async function POST(request: NextRequest) {
       slug: generateTrackedLinkSlug(),
       label: "Primary campaign link",
       destinationUrl: withDmUtm(trackedDestinationUrl, dmUtmCampaign),
+      position: 0,
     });
   }
   if (secondaryDestinationUrl) {
     linkCreates.push({
       workspaceId,
       slug: generateTrackedLinkSlug(),
-      label: secondaryButtonLabel?.trim() || "Open link",
+      label: linkSlotLabel(secondaryButtonLabel),
       destinationUrl: withDmUtm(secondaryDestinationUrl, dmUtmCampaign),
+      position: 1,
+    });
+  }
+  if (thirdDestinationUrl) {
+    linkCreates.push({
+      workspaceId,
+      slug: generateTrackedLinkSlug(),
+      label: linkSlotLabel(thirdButtonLabel),
+      destinationUrl: withDmUtm(thirdDestinationUrl, dmUtmCampaign),
+      position: 2,
     });
   }
 
@@ -1276,6 +1302,8 @@ export async function PATCH(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
+    thirdDestinationUrl,
+    thirdButtonLabel,
     ...automationData
   } = parsed.data;
   const lifecycleData =
@@ -1336,121 +1364,6 @@ export async function PATCH(request: NextRequest) {
   // no catalogue scope.
   automationData.catnoTag = effectiveCatnoTag;
 
-  let updated;
-  if (
-    effectiveConfiguration.triggerType === "INBOUND_DM" &&
-    effectiveIsActive
-  ) {
-    const result = await prisma.$transaction(async (tx) => {
-      await lockInboundKeywordAccount(tx, existing.instagramAccountId);
-      const conflicts = await findInboundKeywordConflicts(
-        {
-          instagramAccountId: existing.instagramAccountId,
-          keywords: effectiveConfiguration.keywords,
-          excludeAutomationId: existing.id,
-        },
-        tx,
-      );
-      if (conflicts.length > 0) return { updated: null, conflicts };
-      return {
-        updated: await tx.automation.update({
-          where: { id: automationId },
-          data: { ...automationData, ...lifecycleData },
-        }),
-        conflicts: [] as InboundKeywordConflicts,
-      };
-    });
-    if (!result.updated) {
-      return inboundKeywordConflictResponse(result.conflicts);
-    }
-    updated = result.updated;
-  } else if (effectiveConfiguration.pendingNextReel) {
-    const result = await prisma.$transaction(async (tx) => {
-      await lockPendingAutomationAccount(tx, existing.instagramAccountId);
-
-      if (effectiveCatnoTag) {
-        const catalogueConflict = await findPendingCatalogueConflict(
-          {
-            instagramAccountId: existing.instagramAccountId,
-            catnoTag: effectiveCatnoTag,
-            excludeAutomationId: existing.id,
-          },
-          tx,
-        );
-        if (catalogueConflict) {
-          return {
-            updated: null,
-            catalogueConflict,
-            calendarConflict: null,
-            conflict: null,
-          } as const;
-        }
-        const calendarConflict = await findUnboundCalendarConflict(
-          {
-            instagramAccountId: existing.instagramAccountId,
-            catnoTag: effectiveCatnoTag,
-            excludeAutomationId: existing.id,
-          },
-          tx,
-        );
-        if (calendarConflict) {
-          return {
-            updated: null,
-            catalogueConflict: null,
-            calendarConflict,
-            conflict: null,
-          } as const;
-        }
-      } else {
-        const conflict = await findPendingNextConflict(
-          {
-            instagramAccountId: existing.instagramAccountId,
-            excludeAutomationId: existing.id,
-          },
-          tx,
-        );
-        if (conflict) {
-          return {
-            updated: null,
-            catalogueConflict: null,
-            calendarConflict: null,
-            conflict,
-          } as const;
-        }
-      }
-      return {
-        updated: await tx.automation.update({
-          where: { id: automationId },
-          data: { ...automationData, ...lifecycleData },
-        }),
-        catalogueConflict: null,
-        calendarConflict: null,
-        conflict: null,
-      } as const;
-    });
-    if (result.catalogueConflict) {
-      return catalogueConflictResponse(
-        result.catalogueConflict,
-        effectiveCatnoTag!,
-      );
-    }
-    if (result.calendarConflict) {
-      return calendarConflictResponse(result.calendarConflict);
-    }
-    if (result.conflict) {
-      return pendingNextConflictResponse(result.conflict);
-    }
-    if (!result.updated) {
-      throw new Error("Pending next transaction returned no automation");
-    }
-    updated = result.updated;
-  } else {
-    updated = await prisma.automation.update({
-      where: { id: automationId },
-      data: { ...automationData, ...lifecycleData },
-    });
-  }
-
   // Tracked-link destinations carry DM UTM tags: the lower-case catalogue
   // reference when there is one, otherwise the campaign name. Calendar-owned
   // campaigns are exempt: the calendar intent sync compares the stored
@@ -1461,86 +1374,297 @@ export async function PATCH(request: NextRequest) {
   const dmUtmCampaign = effectiveCatnoTag ?? parsed.data.name ?? existing.name;
   const applyDmUtm = existing.source !== "CALENDAR";
 
-  // Update, create, or clear the campaign's primary tracked link when a
-  // destination URL was supplied. `undefined` means "leave it alone".
-  if (trackedDestinationUrl !== undefined && trackedDestinationUrl !== null) {
-    const primaryLink = await prisma.trackedLink.findFirst({
-      where: { automationId },
-      orderBy: { createdAt: "asc" },
-    });
+  // Update, create, or clear a tracked link slot when a destination or extra
+  // button label was supplied. `undefined` leaves a field alone, "" removes a
+  // link", a URL sets or moves it. Slots are resolved by identity (see
+  // resolveLinkSlots): removing the secondary link of a campaign that already
+  // has a third one leaves the third in slot 2 instead of shifting it up.
+  const slots: Array<{
+    position: LinkPosition;
+    destinationUrl: string | undefined | null;
+    label: string | null | undefined;
+    primary: boolean;
+  }> = [
+    {
+      position: 0,
+      destinationUrl: trackedDestinationUrl,
+      label: "Primary campaign link",
+      primary: true,
+    },
+    {
+      position: 1,
+      destinationUrl: secondaryDestinationUrl,
+      label: secondaryButtonLabel,
+      primary: false,
+    },
+    {
+      position: 2,
+      destinationUrl: thirdDestinationUrl,
+      label: thirdButtonLabel,
+      primary: false,
+    },
+  ];
 
-    if (trackedDestinationUrl === "") {
-      if (primaryLink) {
-        await prisma.trackedLink.delete({ where: { id: primaryLink.id } });
+  const requestedSlots = slots.filter(
+    (slot) => typeof slot.destinationUrl === "string" ||
+      (!slot.primary && slot.label !== undefined),
+  );
+
+  /**
+   * Apply the requested slot writes and pin the slot of every retained link.
+   *
+   * Runs inside the caller's transaction, ALWAYS — not only when a link was
+   * submitted. A legacy row has no `position`, so its slot is inferred from
+   * creation order; that inference must be frozen on every save or it drifts:
+   * clear a legacy primary while its secondary is unchanged, and on the next
+   * read the secondary would claim slot 0 and the worker would put the
+   * campaign's primary title on it.
+   */
+  const applyLinkSlots = async (client: Prisma.TransactionClient) => {
+    const resolved = resolveLinkSlots(
+      await client.trackedLink.findMany({ where: { automationId } }),
+    );
+
+    for (const slot of requestedSlots) {
+      const current = resolved.get(slot.position);
+
+      if (slot.destinationUrl === "") {
+        if (current) {
+          // A concurrent edit may have removed it already; that is the state
+          // the caller wanted, so a missing row is not a failure.
+          await client.trackedLink
+            .delete({ where: { id: current.id } })
+            .catch((error: unknown) => {
+              if (!isMissingRecord(error)) throw error;
+            });
+          resolved.delete(slot.position);
+        }
+        continue;
       }
-    } else if (primaryLink) {
-      await prisma.trackedLink.update({
-        where: { id: primaryLink.id },
-        data: {
-          destinationUrl: applyDmUtm
-            ? withDmUtm(trackedDestinationUrl, dmUtmCampaign)
-            : trackedDestinationUrl,
-        },
-      });
-    } else {
-      await prisma.trackedLink.create({
+
+      let destinationUrl = current?.destinationUrl;
+      if (typeof slot.destinationUrl === "string") {
+        destinationUrl = applyDmUtm
+          ? withDmUtm(slot.destinationUrl, dmUtmCampaign)
+          : slot.destinationUrl;
+      }
+      if (!destinationUrl) continue;
+
+      if (current) {
+        // A link whose destination and title did not change is left exactly
+        // as it is: rewriting it is noise, and `position` is what keeps an
+        // already-sent /r/<slug> pointing at this row.
+        const nextLabel = slot.primary || slot.label === undefined
+          ? current.label
+          : linkSlotLabel(slot.label);
+        const unchanged =
+          current.destinationUrl === destinationUrl &&
+          current.label === nextLabel;
+        if (unchanged) continue;
+
+        await client.trackedLink.update({
+          where: { id: current.id },
+          data: slot.primary
+            ? { destinationUrl, position: slot.position }
+            : {
+                destinationUrl,
+                label: nextLabel,
+                position: slot.position,
+              },
+        });
+        continue;
+      }
+
+      // A unique index on (automationId, position) refuses a second link on
+      // one slot, which is exactly the race two concurrent edits run: each
+      // reads an empty slot and each tries to fill it.
+      const created = await client.trackedLink.create({
         data: {
           workspaceId,
           automationId,
           slug: generateTrackedLinkSlug(),
-          label: "Primary campaign link",
-          destinationUrl: applyDmUtm
-            ? withDmUtm(trackedDestinationUrl, dmUtmCampaign)
-            : trackedDestinationUrl,
+          label: slot.primary
+            ? "Primary campaign link"
+            : linkSlotLabel(slot.label),
+          destinationUrl,
+          position: slot.position,
         },
       });
+      resolved.set(slot.position, created);
     }
-  }
 
-  // Update, create, or clear the campaign's second tracked link. It is always
-  // the link at index [1] (ordered by createdAt), and its `label` holds the
-  // second button's title.
-  if (
-    secondaryDestinationUrl !== undefined &&
-    secondaryDestinationUrl !== null
-  ) {
-    const links = await prisma.trackedLink.findMany({
-      where: { automationId },
-      orderBy: { createdAt: "asc" },
-    });
-    const secondaryLink = links[1];
-    const secondaryLabel = secondaryButtonLabel?.trim() || "Open link";
-
-    if (secondaryDestinationUrl === "") {
-      if (secondaryLink) {
-        await prisma.trackedLink.delete({ where: { id: secondaryLink.id } });
+    // Pin every retained link to the slot it was just resolved into. Only rows
+    // that still carry no explicit position are written; a link already on its
+    // slot is left untouched, so an ordinary save stays a no-op.
+    for (const [position, link] of resolved) {
+      if (link.position !== position) {
+        await client.trackedLink.update({
+          where: { id: link.id },
+          data: { position },
+        });
       }
-    } else if (secondaryLink) {
-      await prisma.trackedLink.update({
-        where: { id: secondaryLink.id },
-        data: {
-          destinationUrl: applyDmUtm
-            ? withDmUtm(secondaryDestinationUrl, dmUtmCampaign)
-            : secondaryDestinationUrl,
-          label: secondaryLabel,
-        },
+    }
+  };
+
+  // The campaign row and its links move as ONE transaction: a PATCH that loses
+  // the slot race must leave nothing behind, or a refused edit's copy would go
+  // live next to the other editor's buttons.
+  let updated;
+  try {
+    if (
+      effectiveConfiguration.triggerType === "INBOUND_DM" &&
+      effectiveIsActive
+    ) {
+      const result = await prisma.$transaction(async (tx) => {
+        await lockInboundKeywordAccount(tx, existing.instagramAccountId);
+        const conflicts = await findInboundKeywordConflicts(
+          {
+            instagramAccountId: existing.instagramAccountId,
+            keywords: effectiveConfiguration.keywords,
+            excludeAutomationId: existing.id,
+          },
+          tx,
+        );
+        if (conflicts.length > 0) return { updated: null, conflicts };
+        await applyLinkSlots(tx);
+        return {
+          updated: await tx.automation.update({
+            where: { id: automationId },
+            data: { ...automationData, ...lifecycleData },
+          }),
+          conflicts: [] as InboundKeywordConflicts,
+        };
       });
+      if (!result.updated) {
+        return inboundKeywordConflictResponse(result.conflicts);
+      }
+      updated = result.updated;
+    } else if (effectiveConfiguration.pendingNextReel) {
+      const result = await prisma.$transaction(async (tx) => {
+        await lockPendingAutomationAccount(tx, existing.instagramAccountId);
+
+        if (effectiveCatnoTag) {
+          const catalogueConflict = await findPendingCatalogueConflict(
+            {
+              instagramAccountId: existing.instagramAccountId,
+              catnoTag: effectiveCatnoTag,
+              excludeAutomationId: existing.id,
+            },
+            tx,
+          );
+          if (catalogueConflict) {
+            return {
+              updated: null,
+              catalogueConflict,
+              calendarConflict: null,
+              conflict: null,
+            } as const;
+          }
+          const calendarConflict = await findUnboundCalendarConflict(
+            {
+              instagramAccountId: existing.instagramAccountId,
+              catnoTag: effectiveCatnoTag,
+              excludeAutomationId: existing.id,
+            },
+            tx,
+          );
+          if (calendarConflict) {
+            return {
+              updated: null,
+              catalogueConflict: null,
+              calendarConflict,
+              conflict: null,
+            } as const;
+          }
+        } else {
+          const conflict = await findPendingNextConflict(
+            {
+              instagramAccountId: existing.instagramAccountId,
+              excludeAutomationId: existing.id,
+            },
+            tx,
+          );
+          if (conflict) {
+            return {
+              updated: null,
+              catalogueConflict: null,
+              calendarConflict: null,
+              conflict,
+            } as const;
+          }
+        }
+        await applyLinkSlots(tx);
+        return {
+          updated: await tx.automation.update({
+            where: { id: automationId },
+            data: { ...automationData, ...lifecycleData },
+          }),
+          catalogueConflict: null,
+          calendarConflict: null,
+          conflict: null,
+        } as const;
+      });
+      if (result.catalogueConflict) {
+        return catalogueConflictResponse(
+          result.catalogueConflict,
+          effectiveCatnoTag!,
+        );
+      }
+      if (result.calendarConflict) {
+        return calendarConflictResponse(result.calendarConflict);
+      }
+      if (result.conflict) {
+        return pendingNextConflictResponse(result.conflict);
+      }
+      if (!result.updated) {
+        throw new Error("Pending next transaction returned no automation");
+      }
+      updated = result.updated;
     } else {
-      await prisma.trackedLink.create({
-        data: {
-          workspaceId,
-          automationId,
-          slug: generateTrackedLinkSlug(),
-          label: secondaryLabel,
-          destinationUrl: applyDmUtm
-            ? withDmUtm(secondaryDestinationUrl, dmUtmCampaign)
-            : secondaryDestinationUrl,
-        },
+      updated = await prisma.$transaction(async (tx) => {
+        await applyLinkSlots(tx);
+        return tx.automation.update({
+          where: { id: automationId },
+          data: { ...automationData, ...lifecycleData },
+        });
       });
     }
+  } catch (error) {
+    if (!isUniqueViolation(error) && !isMissingRecord(error)) throw error;
+    return NextResponse.json(
+      {
+        success: false,
+        code: "LINK_SLOT_CONFLICT",
+        error:
+          "This campaign's buttons were changed by another edit at the same time. Reload the campaign and try again.",
+      },
+      { status: 409 },
+    );
   }
 
   return NextResponse.json({ success: true, data: updated });
+}
+
+/** A unique-constraint refusal, as Prisma reports it. */
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  );
+}
+
+/**
+ * A row that vanished between the read and the write (P2025).
+ *
+ * Two edits can both read the same link and both decide to remove it; the
+ * loser deletes nothing. That is the outcome the caller asked for, not an
+ * error, and it must not surface as a 500.
+ */
+function isMissingRecord(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2025"
+  );
 }
 
 export async function DELETE(request: NextRequest) {

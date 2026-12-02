@@ -11,6 +11,11 @@ export interface ImportRow {
   dmMessage: string;
   publicReply: string;
   trackedUrl: string;
+  /** Optional extra buttons, in the order the DM sends them. */
+  secondaryUrl: string;
+  secondaryButtonLabel: string;
+  thirdUrl: string;
+  thirdButtonLabel: string;
   openingDmMessage: string;
   openingDmButtonLabel: string;
 }

@@ -110,6 +110,7 @@ export async function GET(request: NextRequest) {
             await tx.trackedLink.create({ data: {
               workspaceId, automationId: existing.id, slug: generateTrackedLinkSlug(),
               label: "Primary campaign link", destinationUrl: intent.destination_url,
+              position: 0,
             } });
           }
           return "updated";
@@ -125,6 +126,7 @@ export async function GET(request: NextRequest) {
           publicationKey: intent.publication_key, reportShareSlug: generateReportShareSlug(),
           trackedLinks: { create: {
             workspaceId, slug: generateTrackedLinkSlug(), label: "Primary campaign link", destinationUrl: intent.destination_url,
+            position: 0,
           } },
         } });
         return "created";

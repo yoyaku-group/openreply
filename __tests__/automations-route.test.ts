@@ -57,6 +57,7 @@ vi.mock("@/lib/meta/capabilities", async (importOriginal) => {
 
 import { PATCH, POST } from "@/app/api/automations/route";
 import { InstagramCapabilityBlockedError } from "@/lib/meta/capabilities";
+import { Prisma } from "@/app/generated/prisma/client";
 
 function request(body: Record<string, unknown>) {
   return new Request("http://localhost/api/automations", {
@@ -133,6 +134,11 @@ beforeEach(() => {
     ...existingCommentCampaign,
     ...data,
   }));
+  // Link-slot resolution reads the campaign's links; nothing by default.
+  mockPrisma.trackedLink.findMany.mockResolvedValue([]);
+  mockPrisma.trackedLink.create.mockResolvedValue({ id: "link_created" });
+  // The route awaits `.catch` on delete, so it needs a promise by default.
+  mockPrisma.trackedLink.delete.mockResolvedValue({ id: "link_deleted" });
   mockPrisma.$executeRaw.mockResolvedValue(0);
   // Catalogue conflict checks run as normalized-SQL queries; no conflicts by
   // default, individual tests override per call.
@@ -880,7 +886,9 @@ describe("PATCH /api/automations catalogue scope", () => {
     // campaign on the next sync. A copy edit resubmitting the unchanged URL
     // must store it byte for byte.
     mockPrisma.automation.findFirst.mockResolvedValueOnce(calendarCampaign());
-    mockPrisma.trackedLink.findFirst.mockResolvedValueOnce({ id: "link_1" });
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce([
+      { id: "link_1", position: 0, createdAt: new Date("2026-01-01") },
+    ]);
 
     const response = await PATCH(
       patchRequest("automation_existing", {
@@ -1031,5 +1039,518 @@ describe("PATCH /api/automations catalogue scope", () => {
 
     expect(response.status).toBe(409);
     expect(payload.code).toBe("INSTAGRAM_CAPABILITY_BLOCKED");
+  });
+});
+
+function commentCampaignWith(
+  overrides: Record<string, unknown> = {},
+) {
+  // `name` is what the DM UTM campaign falls back to when there is no
+  // catalogue reference, so every fixture that writes a link needs one.
+  return {
+    name: "Comment campaign",
+    ...existingCommentCampaign,
+    ...overrides,
+  };
+}
+
+describe("POST /api/automations link slots", () => {
+  it("creates a campaign with a third link in slot 2", async () => {
+    const response = await POST(
+      request({
+        ...commentCampaign,
+        trackedDestinationUrl: "https://yoyaku.io/checkout/?payday=1",
+        linkButtonLabel: "Get my PAYDAY",
+        secondaryDestinationUrl: "https://yoyaku.io/pass-it-on/",
+        secondaryButtonLabel: "Offer a PAYDAY",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(201);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toEqual([
+      expect.objectContaining({
+        label: "Primary campaign link",
+        position: 0,
+        destinationUrl:
+          "https://yoyaku.io/checkout/?payday=1&utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      }),
+      expect.objectContaining({
+        label: "Offer a PAYDAY",
+        position: 1,
+        destinationUrl:
+          "https://yoyaku.io/pass-it-on/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      }),
+      expect.objectContaining({
+        label: "Browse records",
+        position: 2,
+        destinationUrl:
+          "https://yoyaku.io/inhouse/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      }),
+    ]);
+  });
+
+  it("creates exactly today's two links when no third link is supplied", async () => {
+    const response = await POST(
+      request({
+        ...commentCampaign,
+        trackedDestinationUrl: "https://yoyaku.io/checkout/?payday=1",
+        linkButtonLabel: "Get my PAYDAY",
+        secondaryDestinationUrl: "https://yoyaku.io/pass-it-on/",
+        secondaryButtonLabel: "Offer a PAYDAY",
+      }) as never
+    );
+
+    expect(response.status).toBe(201);
+    const createArgs = mockPrisma.automation.create.mock.calls[0][0];
+    expect(createArgs.data.trackedLinks.create).toHaveLength(2);
+    expect(
+      createArgs.data.trackedLinks.create.map((link: { position: number }) => link.position)
+    ).toEqual([0, 1]);
+  });
+
+  it("rejects a third link that is not a URL", async () => {
+    const response = await POST(
+      request({
+        ...commentCampaign,
+        thirdDestinationUrl: "not a url",
+      }) as never
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(payload.details.fieldErrors.thirdDestinationUrl).toBeDefined();
+    expect(mockPrisma.automation.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a third button title longer than Meta's 20 characters", async () => {
+    const response = await POST(
+      request({
+        ...commentCampaign,
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse every record we have",
+      }) as never
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(payload.details.fieldErrors.thirdButtonLabel).toBeDefined();
+    expect(mockPrisma.automation.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /api/automations link slots", () => {
+  const threeLinks = [
+    { id: "link_1", position: 0, createdAt: new Date("2026-01-01"), destinationUrl: "https://yoyaku.io/checkout/" },
+    { id: "link_2", position: 1, createdAt: new Date("2026-01-02"), destinationUrl: "https://yoyaku.io/pass-it-on/" },
+    { id: "link_3", position: 2, createdAt: new Date("2026-01-03"), destinationUrl: "https://yoyaku.io/inhouse/" },
+  ];
+
+  it("adds the third link to a campaign that only had two", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        automationId: "automation_existing",
+        label: "Browse records",
+        position: 2,
+        destinationUrl:
+          "https://yoyaku.io/inhouse/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      }),
+    });
+  });
+
+  it("keeps slot 2 on its own slug when a slots-0-and-2 campaign is saved unchanged", async () => {
+    // The secondary link was removed earlier, so the campaign holds slots 0
+    // and 2 only. The form reads slots through linksBySlot, sends slot 2 back
+    // as the THIRD url and slot 1 as empty. Nothing about slot 2 changed, so
+    // its row — and the /r/<slug> already-sent DMs point at — must survive
+    // untouched: no new slug, no delete, no churn in its click history.
+    // Stored rows already carry the DM UTM tags creation applied; the form
+    // resubmits the untouched URL, which the route must recognise as unchanged.
+    const gaps = [
+      {
+        id: "link_1",
+        position: 0,
+        createdAt: new Date("2026-01-01"),
+        label: "Primary campaign link",
+        destinationUrl:
+          "https://yoyaku.io/checkout/?payday=1&utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      },
+      {
+        id: "link_3",
+        position: 2,
+        createdAt: new Date("2026-01-03"),
+        label: "Browse records",
+        destinationUrl:
+          "https://yoyaku.io/inhouse/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: gaps })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(gaps);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        trackedDestinationUrl: "https://yoyaku.io/checkout/?payday=1",
+        secondaryDestinationUrl: "",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    // No link is recreated and none is deleted: both rows keep their slug.
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.delete).not.toHaveBeenCalled();
+    // The unchanged slot-2 row is not even rewritten.
+    expect(mockPrisma.trackedLink.update).not.toHaveBeenCalled();
+  });
+
+  it("does not rewrite a tracked link whose destination did not change", async () => {
+    // Every field is resubmitted exactly as loaded. Writing the same URL back
+    // is noise at best; here it is also the thing that would move slot 2 into
+    // slot 1 and orphan its slug.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        trackedDestinationUrl: "https://yoyaku.io/checkout/",
+        secondaryDestinationUrl: "https://yoyaku.io/pass-it-on/",
+        secondaryButtonLabel: "Offer a PAYDAY",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.delete).not.toHaveBeenCalled();
+  });
+
+  it("removes the third link and deletes only its tracked link", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { thirdDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.delete).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.trackedLink.delete).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+    });
+    // The primary and secondary links are untouched.
+    expect(mockPrisma.trackedLink.update).not.toHaveBeenCalled();
+  });
+
+  it("leaves the third link in slot 2 when the secondary one is removed", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { secondaryDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.delete).toHaveBeenCalledWith({
+      where: { id: "link_2" },
+    });
+    // Slot 2 still belongs to link_3, so nothing is rewritten onto it.
+    expect(mockPrisma.trackedLink.update).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+  });
+
+  it("updates a third link in place, keeping its tracked slug", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/back-in-stock/",
+        thirdButtonLabel: "More records",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+      data: {
+        destinationUrl:
+          "https://yoyaku.io/back-in-stock/?utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+        label: "More records",
+        position: 2,
+      },
+    });
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when a concurrent edit already claimed the slot", async () => {
+    // The unique index on (automationId, position) is what refuses the second
+    // writer; the route must turn that into a reloadable conflict, never a
+    // 500 and never two links sharing one button.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks.slice(0, 2));
+    mockPrisma.trackedLink.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("unique constraint", {
+        code: "P2002",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(payload.code).toBe("LINK_SLOT_CONFLICT");
+  });
+
+  it("pins the retained secondary to slot 1 when the legacy primary is cleared", async () => {
+    // Legacy rows carry no position, so slots are inferred from creation order.
+    // Clear the primary and leave the secondary alone: without persisting the
+    // retained link's slot, the secondary would claim slot 0 on the next read
+    // and the worker would put the campaign's PRIMARY title on it.
+    const legacy = [
+      {
+        id: "legacy_primary",
+        position: null,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        label: "Primary campaign link",
+        destinationUrl: "https://yoyaku.io/checkout/",
+      },
+      {
+        id: "legacy_secondary",
+        position: null,
+        createdAt: new Date("2026-01-02T00:00:00.000Z"),
+        label: "Offer a PAYDAY",
+        destinationUrl: "https://yoyaku.io/pass-it-on/",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: legacy })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(legacy);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { trackedDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.delete).toHaveBeenCalledWith({
+      where: { id: "legacy_primary" },
+    });
+    // The retained link is pinned to the slot it resolved into.
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_secondary" },
+      data: { position: 1 },
+    });
+  });
+
+  it("pins legacy slots even when no link is submitted at all", async () => {
+    // An ordinary copy-only edit must still freeze the inferred slots.
+    const legacy = [
+      {
+        id: "legacy_a",
+        position: null,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        label: "Primary campaign link",
+        destinationUrl: "https://yoyaku.io/a/",
+      },
+      {
+        id: "legacy_b",
+        position: null,
+        createdAt: new Date("2026-01-02T00:00:00.000Z"),
+        label: "Offer a PAYDAY",
+        destinationUrl: "https://yoyaku.io/b/",
+      },
+    ];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: legacy })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(legacy);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { dmMessage: "New copy only." }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_a" },
+      data: { position: 0 },
+    });
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "legacy_b" },
+      data: { position: 1 },
+    });
+  });
+
+  it("leaves the campaign row untouched when the slot write conflicts", async () => {
+    // The campaign update and the link writes are one transaction. A lost slot
+    // race must leave no copy behind, or a refused edit's DM text would go live
+    // next to the other editor's buttons.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks.slice(0, 2));
+    mockPrisma.trackedLink.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("unique constraint", {
+        code: "P2002",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        dmMessage: "New copy that must not go live.",
+        thirdDestinationUrl: "https://yoyaku.io/inhouse/",
+        thirdButtonLabel: "Browse records",
+      }) as never
+    );
+
+    expect(response.status).toBe(409);
+    // The campaign update ran inside the same transaction that rolled back, so
+    // nothing was committed.
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 when a concurrent edit already removed the link", async () => {
+    // Two edits both read the same row and both decide to clear it. The loser
+    // deletes nothing; the button is removed, which is what it asked for, so
+    // that must not surface as a 500.
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+    mockPrisma.trackedLink.delete.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("record not found", {
+        code: "P2025",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { thirdDestinationUrl: "" }) as never
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  it("answers 409 when a concurrent edit removes the link being updated", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+    mockPrisma.trackedLink.update.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("record not found", {
+        code: "P2025",
+        clientVersion: "test",
+      })
+    );
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/back-in-stock/",
+      }) as never
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "LINK_SLOT_CONFLICT" });
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("renames the third button without changing its destination", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", { thirdButtonLabel: "Find records" }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+      data: { destinationUrl: threeLinks[2].destinationUrl, label: "Find records", position: 2 },
+    });
+  });
+
+  it("keeps the third button label when just its destination changes", async () => {
+    const links = [...threeLinks.slice(0, 2), { ...threeLinks[2], label: "Browse records" }];
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: links })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(links);
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        thirdDestinationUrl: "https://yoyaku.io/back-in-stock/",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith({
+      where: { id: "link_3" },
+      data: expect.objectContaining({ label: "Browse records", position: 2 }),
+    });
+  });
+
+  it("writes exactly today's primary update when no third link is supplied", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValueOnce(
+      commentCampaignWith({ trackedLinks: threeLinks.slice(0, 2) })
+    );
+    mockPrisma.trackedLink.findMany.mockResolvedValueOnce(threeLinks.slice(0, 2));
+
+    const response = await PATCH(
+      patchRequest("automation_existing", {
+        trackedDestinationUrl: "https://yoyaku.io/checkout/?payday=1",
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    // Only the primary slot is written: the two-link campaign keeps exactly
+    // the two links it has.
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.trackedLink.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "link_1" },
+        data: expect.objectContaining({
+          destinationUrl:
+            "https://yoyaku.io/checkout/?payday=1&utm_source=instagram&utm_medium=dm&utm_campaign=comment-campaign",
+        }),
+      })
+    );
+    expect(mockPrisma.trackedLink.create).not.toHaveBeenCalled();
+    expect(mockPrisma.trackedLink.delete).not.toHaveBeenCalled();
   });
 });

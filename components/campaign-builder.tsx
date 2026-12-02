@@ -20,6 +20,7 @@ import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import { displayCatnoTag, parseCatnoTag } from "@/lib/automations/catalogue";
+import { linksBySlot } from "@/lib/automations/links";
 import {
   campaignStatus,
   campaignStatusClass,
@@ -67,7 +68,11 @@ interface LoadedCampaign {
   instagramAccountId: string;
   source?: string | null;
   lifecycle?: string | null;
-  trackedLinks?: { destinationUrl: string; label?: string | null }[];
+  trackedLinks?: {
+    destinationUrl: string;
+    label?: string | null;
+    position?: number | null;
+  }[];
 }
 
 interface CampaignBuilderProps {
@@ -196,6 +201,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [secondLinkOpen, setSecondLinkOpen] = useState(false);
   const [secondaryDestinationUrl, setSecondaryDestinationUrl] = useState("");
   const [secondaryButtonLabel, setSecondaryButtonLabel] = useState("Open link");
+  const [thirdLinkOpen, setThirdLinkOpen] = useState(false);
+  const [thirdDestinationUrl, setThirdDestinationUrl] = useState("");
+  const [thirdButtonLabel, setThirdButtonLabel] = useState("Open link");
   const [requireFollow, setRequireFollow] = useState(false);
   const [followPromptMessage, setFollowPromptMessage] = useState("");
   const [followPromptButtonLabel, setFollowPromptButtonLabel] =
@@ -333,13 +341,23 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setDmMessage(c.dmMessage);
         setLinkButtonLabel(c.linkButtonLabel ?? "Open link");
         setIsActive(c.isActive);
-        const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
+        // Read EVERY button by its SLOT, never by array position. A campaign
+        // holding slots 0 and 2 (secondary removed) has its third link at
+        // index 1 of the compacted list; a campaign holding only slot 2 has it
+        // at index 0. Loading either by index would put the same URL in two
+        // fields, so the next save would create a duplicate row and the DM
+        // would ship two identical buttons — and the moved link would lose the
+        // /r/<slug> the DMs already sent point at.
+        const slots = linksBySlot(c.trackedLinks ?? []);
+        const link = slots.primary?.destinationUrl ?? "";
         setTrackedDestinationUrl(link);
         setLinkOpen(Boolean(link));
-        const secondLink = c.trackedLinks?.[1];
-        setSecondaryDestinationUrl(secondLink?.destinationUrl ?? "");
-        setSecondaryButtonLabel(secondLink?.label ?? "Open link");
-        setSecondLinkOpen(Boolean(secondLink?.destinationUrl));
+        setSecondaryDestinationUrl(slots.secondary?.destinationUrl ?? "");
+        setSecondaryButtonLabel(slots.secondary?.label ?? "Open link");
+        setSecondLinkOpen(Boolean(slots.secondary?.destinationUrl));
+        setThirdDestinationUrl(slots.third?.destinationUrl ?? "");
+        setThirdButtonLabel(slots.third?.label ?? "Open link");
+        setThirdLinkOpen(Boolean(slots.third?.destinationUrl));
         setRequireFollow(c.requireFollow ?? false);
         setFollowPromptMessage(c.followPromptMessage ?? "");
         setFollowPromptButtonLabel(
@@ -403,6 +421,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     const link = row.trackedUrl ?? "";
     setTrackedDestinationUrl(link);
     setLinkOpen(Boolean(link));
+    const second = row.secondaryUrl ?? "";
+    setSecondaryDestinationUrl(second);
+    setSecondaryButtonLabel(row.secondaryButtonLabel || "Open link");
+    setSecondLinkOpen(Boolean(second));
+    const third = row.thirdUrl ?? "";
+    setThirdDestinationUrl(third);
+    setThirdButtonLabel(row.thirdButtonLabel || "Open link");
+    setThirdLinkOpen(Boolean(third));
     setError(null);
   }
 
@@ -512,8 +538,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         : [],
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
+      // The second link keeps exactly the payload it always sent: an emptied
+      // field removes the link, so a campaign with two links is unchanged.
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
       secondaryButtonLabel: secondaryButtonLabel.trim() || "Open link",
+      // The third link follows the same rule. Its panel only exists once it
+      // has been opened, so an untouched campaign never creates one.
+      thirdDestinationUrl: thirdDestinationUrl.trim() || "",
+      thirdButtonLabel: thirdButtonLabel.trim() || "Open link",
       requireFollow: triggerType === "COMMENT" && requireFollow,
       followPromptMessage:
         triggerType === "COMMENT" && requireFollow
@@ -1165,6 +1197,33 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     + Add A Second Link
                   </button>
                 )}
+                {/* The third link keeps its own panel: a campaign can carry one
+                    without a second (the API only ever needs a destination). */}
+                {thirdLinkOpen ? (
+                  <div className="space-y-2 border-t border-border pt-2">
+                    <input
+                      value={thirdDestinationUrl}
+                      onChange={(e) => setThirdDestinationUrl(e.target.value)}
+                      placeholder="https://yourlink.com/third"
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                    />
+                    <input
+                      value={thirdButtonLabel}
+                      onChange={(e) => setThirdButtonLabel(e.target.value)}
+                      placeholder="Third button label"
+                      maxLength={20}
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setThirdLinkOpen(true)}
+                    className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
+                  >
+                    + Add A Third Link
+                  </button>
+                )}
               </div>
             ) : (
               <button
@@ -1237,6 +1296,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               secondLinkOpen && Boolean(secondaryDestinationUrl.trim())
             }
             secondLinkButtonLabel={secondaryButtonLabel || "Open link"}
+            hasThirdLink={thirdLinkOpen && Boolean(thirdDestinationUrl.trim())}
+            thirdLinkButtonLabel={thirdButtonLabel || "Open link"}
             requireFollow={triggerType === "COMMENT" && requireFollow}
             followPromptMessage={followPromptMessage}
             followPromptButtonLabel={followPromptButtonLabel || "i'm following"}
