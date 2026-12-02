@@ -160,6 +160,27 @@ describe("linksBySlot", () => {
     expect(slots.third?.id).toBe("third");
   });
 
+  it("reads a slot-2-only campaign as third, with no primary", () => {
+    // Reachable through the import route, which creates slot 2 when third_url
+    // is valid even if tracked_url is empty. Reading index 0 would load this
+    // link as the PRIMARY while linksBySlot also loads it as the third, so the
+    // next save would send the same URL in two fields, create a duplicate row
+    // and ship two identical buttons.
+    const slots = linksBySlot([
+      {
+        id: "third-only",
+        position: 2,
+        createdAt: "2026-01-03T00:00:00Z",
+        destinationUrl: "https://yoyaku.io/inhouse/",
+        label: "Browse records",
+      },
+    ]);
+
+    expect(slots.primary).toBeNull();
+    expect(slots.secondary).toBeNull();
+    expect(slots.third?.id).toBe("third-only");
+  });
+
   it("leaves every slot null when the campaign has no link", () => {
     const slots = linksBySlot([]);
 

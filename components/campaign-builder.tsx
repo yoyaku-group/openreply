@@ -341,15 +341,17 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setDmMessage(c.dmMessage);
         setLinkButtonLabel(c.linkButtonLabel ?? "Open link");
         setIsActive(c.isActive);
-        const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
+        // Read EVERY button by its SLOT, never by array position. A campaign
+        // holding slots 0 and 2 (secondary removed) has its third link at
+        // index 1 of the compacted list; a campaign holding only slot 2 has it
+        // at index 0. Loading either by index would put the same URL in two
+        // fields, so the next save would create a duplicate row and the DM
+        // would ship two identical buttons — and the moved link would lose the
+        // /r/<slug> the DMs already sent point at.
+        const slots = linksBySlot(c.trackedLinks ?? []);
+        const link = slots.primary?.destinationUrl ?? "";
         setTrackedDestinationUrl(link);
         setLinkOpen(Boolean(link));
-        // Read each button by its SLOT, never by array position: a campaign
-        // holding slots 0 and 2 (secondary removed) has its third link at
-        // index 1 of the compacted list, and loading it as the secondary would
-        // make the next save move it to slot 1 under a new slug — orphaning
-        // the /r/<slug> the DMs already sent point at.
-        const slots = linksBySlot(c.trackedLinks ?? []);
         setSecondaryDestinationUrl(slots.secondary?.destinationUrl ?? "");
         setSecondaryButtonLabel(slots.secondary?.label ?? "Open link");
         setSecondLinkOpen(Boolean(slots.secondary?.destinationUrl));

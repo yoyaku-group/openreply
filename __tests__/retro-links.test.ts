@@ -8,9 +8,12 @@ import { describe, expect, it } from "vitest";
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveSlots, linksQuery } = require("../lib/tracking/retro-links.js") as {
+const { resolveSlots, linksQuery, sqlLiteral } = require(
+  "../lib/tracking/retro-links.js"
+) as {
   resolveSlots: (links: TestLink[]) => ResolvedSlot[];
   linksQuery: (automationId: string) => string;
+  sqlLiteral: (value: unknown) => string;
 };
 
 type TestLink = {
@@ -134,5 +137,18 @@ describe("retro send — links query", () => {
     expect(sql).toContain(`"automationId"='automation_1'`);
     // No column list joined by a delimiter anywhere: that is the defect.
     expect(sql).not.toMatch(/label.*\|.*destinationUrl/);
+  });
+
+  it("quotes the automation id so a quote in it cannot break out", () => {
+    // The operator script runs `psql -c`, which takes no parameters, so the id
+    // has to be escaped here. Doubling the quote is PostgreSQL's own rule; an
+    // unescaped id would reach the production database as live SQL.
+    expect(sqlLiteral("abc123")).toBe("'abc123'");
+    expect(sqlLiteral("x' OR '1'='1")).toBe("'x'' OR ''1''=''1'");
+
+    // One quoted literal, never a boolean the planner would evaluate.
+    const sql = linksQuery("x' OR '1'='1");
+    expect(sql).toContain("WHERE \"automationId\"='x'' OR ''1''=''1'");
+    expect(sql).not.toContain("WHERE \"automationId\"='x' OR '1'='1'");
   });
 });
