@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { inboxDraftKey, restoreFailedDraft } from "@/lib/inbox-drafts";
 import { mergeInboxPage, type InboxPage } from "@/lib/inbox-pages";
 
 type Row = { id: string; label: string };
@@ -36,5 +37,37 @@ describe("inbox pages and head polling", () => {
     expect(next.nextCursor).toBe("b");
     const loop = mergeInboxPage(next, rows("found"), "a", false, "b", false);
     expect(loop).toMatchObject({ nextCursor: null, partial: true, rows: rows("found") });
+  });
+});
+
+describe("withdrawn messages and in-flight replies", () => {
+  it("removes a withdrawn message when Meta returns the complete head and rejects the late tail", () => {
+    const old = mergeInboxPage(empty, rows("kept", "withdrawn"), "stale", false, null, true);
+    const head = mergeInboxPage(old, rows("kept"), null, false, null, true);
+    expect(head.rows).toEqual(rows("kept"));
+    expect(mergeInboxPage(head, rows("withdrawn"), null, false, "stale", true)).toEqual(head);
+    expect(mergeInboxPage(head, [], null, false, null, true)).toEqual(empty);
+  });
+
+  it("restores a failed reply only in its original account and thread without overwriting newer typing", () => {
+    const source = inboxDraftKey("store-a", "one");
+    const anotherThread = inboxDraftKey("store-a", "two");
+    const anotherAccount = inboxDraftKey("store-b", "one");
+    const existing = {
+      [anotherThread]: { text: "new draft", error: null },
+      [anotherAccount]: { text: "other topic", error: null },
+    };
+    const restored = restoreFailedDraft(existing, source, "original reply", "network error");
+    expect(restored[source].text).toBe("original reply");
+    expect(restored[anotherThread]).toEqual(existing[anotherThread]);
+    expect(restored[anotherAccount]).toEqual(existing[anotherAccount]);
+    expect(
+      restoreFailedDraft(
+        { ...restored, [source]: { text: "revised draft", error: null } },
+        source,
+        "original reply",
+        "failed",
+      )[source].text,
+    ).toBe("revised draft");
   });
 });

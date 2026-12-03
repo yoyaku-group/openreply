@@ -13,6 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
+import { inboxDraftKey, restoreFailedDraft, type InboxDrafts } from "@/lib/inbox-drafts";
 import { useInboxPages } from "@/components/use-inbox-pages";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
 import type { ThreadMessage } from "@/app/api/instagram/conversations/[id]/route";
@@ -57,9 +58,15 @@ export default function InboxPage() {
     true,
   );
   const messages = thread.page.rows;
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<InboxDrafts>({});
+  const draftKey = inboxDraftKey(selectedAccountId, activeId ?? "");
+  const draft = drafts[draftKey]?.text ?? "";
+  const sendError = drafts[draftKey]?.error;
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+
+  function setDraft(text: string) {
+    setDrafts((previous) => ({ ...previous, [draftKey]: { text, error: null } }));
+  }
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -113,15 +120,12 @@ export default function InboxPage() {
 
   function openConversation(id: string) {
     setActiveId(id);
-    setDraft("");
-    setSendError(null);
   }
 
   async function handleSend() {
     const text = draft.trim();
     if (!text || !active?.contact.id || sending) return;
     setSending(true);
-    setSendError(null);
 
     // Optimistically show the reply immediately, then confirm with the server.
     const optimistic: ThreadMessage = {
@@ -152,13 +156,15 @@ export default function InboxPage() {
       } else {
         // Roll the optimistic message back and restore the draft so it's not lost.
         thread.updateRows((prev) => prev.filter((m) => m.id !== optimistic.id));
-        setDraft(text);
-        setSendError(data.error ?? "Failed to send message");
+        setDrafts((previous) =>
+          restoreFailedDraft(previous, draftKey, text, data.error ?? "Failed to send message"),
+        );
       }
     } catch {
       thread.updateRows((prev) => prev.filter((m) => m.id !== optimistic.id));
-      setDraft(text);
-      setSendError("Failed to send message");
+      setDrafts((previous) =>
+        restoreFailedDraft(previous, draftKey, text, "Failed to send message"),
+      );
     } finally {
       setSending(false);
     }
@@ -193,8 +199,6 @@ export default function InboxPage() {
             value={selectedAccountId}
             onChange={(id) => {
               setActiveId(null);
-              setDraft("");
-              setSendError(null);
               setSelectedAccountId(id);
             }}
             includeAll={false}

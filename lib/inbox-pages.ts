@@ -16,6 +16,12 @@ export function mergeInboxPage<T extends { id: string }>(
   chronological: boolean,
 ): InboxPage<T> {
   const incomingRows = [...new Map(incoming.map((row) => [row.id, row])).values()];
+  // A complete first page is authoritative, including when Meta withdraws a message.
+  if (!after && !nextCursor && !partial) {
+    return { rows: incomingRows, nextCursor: null, partial: false, consumed: [] };
+  }
+  // An older request may finish after a head refresh invalidated its cursor.
+  if (after && after !== prior.nextCursor) return prior;
   let rows: T[];
   if (after) {
     const seen = new Set(prior.rows.map((row) => row.id));
