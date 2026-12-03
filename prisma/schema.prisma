@@ -129,6 +129,7 @@ model WorkspaceInvitation {
 
 model InstagramAccount {
   id                    String    @id @default(cuid())
+  paydayReviews         PaydayReservationReview[]
   workspaceId           String
   instagramId           String    @unique
   /// App-scoped Instagram Login identifier returned as `id` by /me. Meta's
@@ -173,6 +174,25 @@ model InstagramAccount {
 
   @@index([workspaceId])
   @@index([archivedAt])
+}
+
+/// One operator decision per revision. The underlying card/stock is never modified.
+model PaydayReservationReview {
+  id                 String   @id @default(cuid())
+  workspaceId        String
+  instagramAccountId String
+  recipientId        String
+  version            Int
+  outcome            String
+  evidenceKind       String
+  evidenceId         String?
+  reviewRevision     String
+  actorId            String
+  createdAt          DateTime @default(now())
+  instagramAccount   InstagramAccount @relation(fields: [instagramAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([instagramAccountId, recipientId, version])
+  @@index([workspaceId, instagramAccountId])
 }
 
 /// Durable, non-PII receipt for Meta's data-deletion callback. The raw

@@ -115,6 +115,9 @@ services:
       - .env
     environment:
       AUTH_ALLOWED_EMAILS: ${AUTH_ALLOWED_EMAILS:?AUTH_ALLOWED_EMAILS is required}
+      PAYDAY_REVIEW_SNAPSHOT_PATH: /run/openreply-payday/dec04.json
+    volumes:
+      - /mnt/data/openreply/payday-review:/run/openreply-payday:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
