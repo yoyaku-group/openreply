@@ -2,16 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import {
-  getConversations,
+  getConversationsPage,
+  isInstagramScopedUserId,
   sendDirectMessage,
   MetaApiError,
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
+import { inboxReadError } from "./read-error";
 
 export interface ConversationListItem {
   id: string;
   contact: { id: string; username: string | null };
   updatedTime: string | null;
+  isOwner: boolean | null;
   lastMessage: {
     text: string;
     fromMe: boolean;
@@ -21,6 +24,8 @@ export interface ConversationListItem {
 
 export interface ConversationsResponse {
   conversations: ConversationListItem[];
+  nextCursor: string | null;
+  partial: boolean;
   account: { id: string; username: string; instagramId: string };
 }
 
@@ -38,18 +43,26 @@ export async function GET(request: NextRequest) {
     workspaceId,
     request.nextUrl.searchParams.get("instagramAccountId")
   );
-  if (!account) {
+  if (!account || account.archivedAt) {
     return NextResponse.json(
       { success: false, error: "Instagram account not connected." },
       { status: 400 }
     );
   }
 
+  const userId = request.nextUrl.searchParams.get("userId");
+  if (userId !== null && (!isInstagramScopedUserId(userId) || userId === account.instagramId)) {
+    return NextResponse.json({ success: false, error: "Invalid Instagram recipient ID." }, { status: 400 });
+  }
+
   try {
     const accessToken = decryptToken(account.accessToken);
-    const raw = await getConversations(accessToken, account.instagramId);
+    const page = await getConversationsPage(accessToken, account.instagramId, {
+      userId,
+      after: request.nextUrl.searchParams.get("after"),
+    });
 
-    const conversations: ConversationListItem[] = raw.map((c) => {
+    const conversations: ConversationListItem[] = page.data.map((c) => {
       const participants = c.participants?.data ?? [];
       const contact =
         participants.find((p) => p.id !== account.instagramId) ??
@@ -64,6 +77,7 @@ export async function GET(request: NextRequest) {
           username: contact?.username ?? null,
         },
         updatedTime: c.updated_time ?? null,
+        isOwner: c.is_owner ?? null,
         lastMessage: last
           ? {
               text: last.message ?? "",
@@ -76,6 +90,8 @@ export async function GET(request: NextRequest) {
 
     const data: ConversationsResponse = {
       conversations,
+      nextCursor: page.nextCursor,
+      partial: page.partial,
       account: {
         id: account.id,
         username: account.username,
@@ -84,12 +100,7 @@ export async function GET(request: NextRequest) {
     };
     return NextResponse.json({ success: true, data });
   } catch (err) {
-    console.error("[Conversations] Error:", err);
-    const message =
-      err instanceof MetaApiError
-        ? err.message
-        : "Failed to load conversations";
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    return inboxReadError(err);
   }
 }
 

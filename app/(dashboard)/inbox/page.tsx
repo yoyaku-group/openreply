@@ -10,19 +10,13 @@
  * surfaced verbatim when it applies.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import Link from "next/link";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
-import { readCache, writeCache } from "@/lib/client-cache";
+import { inboxDraftKey, restoreFailedDraft, type InboxDrafts } from "@/lib/inbox-drafts";
+import { useInboxPages } from "@/components/use-inbox-pages";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
 import type { ThreadMessage } from "@/app/api/instagram/conversations/[id]/route";
-
-const POLL_MS = 12_000;
-// Cached list/threads are shown instantly on revisit, then revalidated in the
-// background. The Instagram Conversations API is slow (often several seconds),
-// so this is what makes the inbox feel fast after the first load.
-const CACHE_MAX_AGE_MS = 60_000;
-const convCacheKey = (accountId: string) => `inbox:convs:${accountId}`;
-const msgCacheKey = (conversationId: string) => `inbox:msgs:${conversationId}`;
 
 function formatTime(iso: string | null): string {
   if (!iso) return "";
@@ -44,21 +38,44 @@ export default function InboxPage() {
     return window.sessionStorage.getItem("inbox:selectedAccount") ?? "";
   });
 
-  const [conversations, setConversations] = useState<ConversationListItem[]>([]);
-  const [convLoading, setConvLoading] = useState(true);
-  const [convError, setConvError] = useState<string | null>(null);
-
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ThreadMessage[]>([]);
-  const [threadLoading, setThreadLoading] = useState(false);
-
-  const [draft, setDraft] = useState("");
+  const list = useInboxPages<ConversationListItem>(
+    selectedAccountId
+      ? `/api/instagram/conversations?instagramAccountId=${encodeURIComponent(selectedAccountId)}`
+      : null,
+    `inbox:convs:${selectedAccountId}`,
+    "conversations",
+    false,
+  );
+  const conversations = list.page.rows;
+  const active = conversations.find((c) => c.id === activeId) ?? null;
+  const thread = useInboxPages<ThreadMessage>(
+    selectedAccountId && active
+      ? `/api/instagram/conversations/${encodeURIComponent(active.id)}?instagramAccountId=${encodeURIComponent(selectedAccountId)}`
+      : null,
+    `inbox:msgs:${selectedAccountId}:${active?.id ?? ""}`,
+    "messages",
+    true,
+  );
+  const messages = thread.page.rows;
+  const [drafts, setDrafts] = useState<InboxDrafts>({});
+  const draftKey = inboxDraftKey(selectedAccountId, activeId ?? "");
+  const draft = drafts[draftKey]?.text ?? "";
+  const sendError = drafts[draftKey]?.error;
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+
+  function setDraft(text: string) {
+    setDrafts((previous) => ({ ...previous, [draftKey]: { text, error: null } }));
+  }
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const active = conversations.find((c) => c.id === activeId) ?? null;
+  const scrollAnchor = useRef<{
+    id: string | null;
+    first?: string;
+    last?: string;
+    height: number;
+  } | null>(null);
 
   // Accounts for the selector; default to the first connected account. Uses the
   // lightweight accounts endpoint (one query) rather than the heavy dashboard
@@ -74,9 +91,7 @@ export default function InboxPage() {
           // Keep the seeded account only if it's still connected; otherwise
           // fall back to the default so a removed account can't wedge the inbox.
           const stillValid = prev && next.some((a) => a.id === prev);
-          return stillValid
-            ? prev
-            : payload.data.selectedInstagramAccountId || next[0]?.id || "";
+          return stillValid ? prev : payload.data.selectedInstagramAccountId || next[0]?.id || "";
         });
       })
       .catch(() => setAccounts([]));
@@ -88,136 +103,40 @@ export default function InboxPage() {
     window.sessionStorage.setItem("inbox:selectedAccount", selectedAccountId);
   }, [selectedAccountId]);
 
-  const loadConversations = useCallback(
-    async (silent: boolean) => {
-      if (!selectedAccountId) return;
-      if (!silent) setConvLoading(true);
-      try {
-        const res = await fetch(
-          `/api/instagram/conversations?instagramAccountId=${selectedAccountId}`,
-          { cache: "no-store" }
-        );
-        const data = await res.json();
-        if (data.success) {
-          setConversations(data.data.conversations);
-          writeCache(convCacheKey(selectedAccountId), data.data.conversations);
-          setConvError(null);
-        } else if (!silent) {
-          setConvError(data.error ?? "Failed to load conversations");
-        }
-      } catch {
-        if (!silent) setConvError("Failed to load conversations");
-      } finally {
-        if (!silent) setConvLoading(false);
-      }
-    },
-    [selectedAccountId]
-  );
-
-  // Load + poll conversations for the selected account. A cached list is shown
-  // immediately (so revisits are instant) while a fresh copy loads silently.
-  useEffect(() => {
-    if (!selectedAccountId) return;
-    // Reset the open thread when switching accounts. This is an intentional
-    // synchronous reset on a dependency change, not derived render state.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveId(null);
-    setMessages([]);
-    const cached = readCache<ConversationListItem[]>(
-      convCacheKey(selectedAccountId),
-      CACHE_MAX_AGE_MS
-    );
-    if (cached.data) {
-      setConversations(cached.data);
-      setConvLoading(false);
-    } else {
-      setConversations([]);
-      setConvLoading(true);
-    }
-    void loadConversations(Boolean(cached.data));
-    const timer = window.setInterval(() => void loadConversations(true), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [selectedAccountId, loadConversations]);
-
-  const loadMessages = useCallback(
-    async (conversationId: string, silent: boolean) => {
-      if (!selectedAccountId) return;
-      if (!silent) setThreadLoading(true);
-      try {
-        const res = await fetch(
-          `/api/instagram/conversations/${conversationId}?instagramAccountId=${selectedAccountId}`,
-          { cache: "no-store" }
-        );
-        const data = await res.json();
-        if (data.success) {
-          setMessages(data.data.messages);
-          writeCache(msgCacheKey(conversationId), data.data.messages);
-        }
-      } catch {
-        // keep whatever is shown
-      } finally {
-        if (!silent) setThreadLoading(false);
-      }
-    },
-    [selectedAccountId]
-  );
-
-  // Load + poll the open thread. Cached messages render instantly while a fresh
-  // copy loads silently; opening a thread never shows a blank pane on revisit.
-  useEffect(() => {
-    if (!activeId) return;
-    const cached = readCache<ThreadMessage[]>(
-      msgCacheKey(activeId),
-      CACHE_MAX_AGE_MS
-    );
-    if (cached.data) {
-      // Paint cached messages instantly on thread change; intentional reset.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setMessages(cached.data);
-      setThreadLoading(false);
-    } else {
-      setMessages([]);
-      setThreadLoading(true);
-    }
-    void loadMessages(activeId, Boolean(cached.data));
-    const timer = window.setInterval(
-      () => void loadMessages(activeId, true),
-      POLL_MS
-    );
-    return () => window.clearInterval(timer);
-  }, [activeId, loadMessages]);
-
-  // Keep the thread pinned to the latest message.
-  useEffect(() => {
+  // Loading older messages prepends them without losing the reading position.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    if (!el) return;
+    const before = scrollAnchor.current;
+    const first = messages[0]?.id;
+    const last = messages.at(-1)?.id;
+    if (!before || before.id !== activeId || !before.last) el.scrollTop = el.scrollHeight;
+    else if (before.first !== first && before.last === last)
+      el.scrollTop += el.scrollHeight - before.height;
+    else if (before.last !== last && before.height - el.scrollTop - el.clientHeight < 80)
+      el.scrollTop = el.scrollHeight;
+    scrollAnchor.current = { id: activeId, first, last, height: el.scrollHeight };
+  }, [activeId, messages]);
 
   function openConversation(id: string) {
     setActiveId(id);
-    setSendError(null);
-    // Paint any cached thread synchronously so the pane never flashes empty
-    // or shows the previously open conversation while the fetch runs.
-    const cached = readCache<ThreadMessage[]>(msgCacheKey(id), CACHE_MAX_AGE_MS);
-    setMessages(cached.data ?? []);
-    setThreadLoading(!cached.data);
   }
 
   async function handleSend() {
     const text = draft.trim();
     if (!text || !active?.contact.id || sending) return;
     setSending(true);
-    setSendError(null);
 
     // Optimistically show the reply immediately, then confirm with the server.
     const optimistic: ThreadMessage = {
       id: `optimistic-${Date.now()}`,
       text,
       fromMe: true,
+      fromId: accounts.find((a) => a.id === selectedAccountId)?.instagramId ?? null,
       fromUsername: null,
       createdTime: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimistic]);
+    thread.updateRows((prev) => [...prev, optimistic]);
     setDraft("");
 
     try {
@@ -232,18 +151,20 @@ export default function InboxPage() {
       });
       const data = await res.json();
       if (data.success) {
-        await loadMessages(active.id, true);
-        void loadConversations(true);
+        await thread.refresh();
+        void list.refresh();
       } else {
         // Roll the optimistic message back and restore the draft so it's not lost.
-        setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-        setDraft(text);
-        setSendError(data.error ?? "Failed to send message");
+        thread.updateRows((prev) => prev.filter((m) => m.id !== optimistic.id));
+        setDrafts((previous) =>
+          restoreFailedDraft(previous, draftKey, text, data.error ?? "Failed to send message"),
+        );
       }
     } catch {
-      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-      setDraft(text);
-      setSendError("Failed to send message");
+      thread.updateRows((prev) => prev.filter((m) => m.id !== optimistic.id));
+      setDrafts((previous) =>
+        restoreFailedDraft(previous, draftKey, text, "Failed to send message"),
+      );
     } finally {
       setSending(false);
     }
@@ -259,12 +180,27 @@ export default function InboxPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-end justify-between gap-4">
-        <h1 className="text-lg font-semibold text-foreground">Inbox</h1>
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h1 className="text-lg font-semibold text-foreground">Inbox</h1>
+          {accounts.some(
+            (a) => a.id === selectedAccountId && a.username === "yoyakurecordstore",
+          ) && (
+            <Link
+              href={`/inbox/payday?instagramAccountId=${encodeURIComponent(selectedAccountId)}`}
+              className="text-sm text-accent hover:underline"
+            >
+              PAYDAY reservations
+            </Link>
+          )}
+        </div>
         {accounts.length > 1 && (
           <AccountSelect
             accounts={accounts}
             value={selectedAccountId}
-            onChange={setSelectedAccountId}
+            onChange={(id) => {
+              setActiveId(null);
+              setSelectedAccountId(id);
+            }}
             includeAll={false}
           />
         )}
@@ -282,12 +218,16 @@ export default function InboxPage() {
             Conversations
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {convLoading ? (
+            {list.loading ? (
               <p className="px-4 py-6 text-sm text-muted">Loading…</p>
-            ) : convError ? (
-              <p className="px-4 py-6 text-sm text-error">{convError}</p>
+            ) : list.error && !conversations.length ? (
+              <p className="px-4 py-6 text-sm text-error">{list.error}</p>
             ) : conversations.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted">No conversations yet.</p>
+              <p className="px-4 py-6 text-sm text-muted">
+                {list.page.nextCursor
+                  ? "No conversations visible on this page."
+                  : "No conversations yet."}
+              </p>
             ) : (
               conversations.map((c) => {
                 const isActive = c.id === activeId;
@@ -318,14 +258,29 @@ export default function InboxPage() {
                 );
               })
             )}
+            {list.error && conversations.length > 0 && (
+              <p role="alert" className="p-3 text-xs text-error">
+                {list.error}
+              </p>
+            )}
+            {list.page.nextCursor && (
+              <button
+                className="w-full border-t border-border p-3 text-sm text-accent"
+                disabled={list.loadingMore}
+                onClick={() => void list.older()}
+              >
+                {list.loadingMore ? "Loading…" : "Load more conversations"}
+              </button>
+            )}
+            {list.page.partial && (
+              <p className="p-3 text-xs text-muted">Meta returned a partial conversation list.</p>
+            )}
           </div>
         </div>
 
         {/* Thread. On mobile it is only shown once a conversation is open and
             fills the pane; on sm+ it always sits beside the list. */}
-        <div
-          className={`min-h-0 flex-col ${active ? "flex" : "hidden sm:flex"}`}
-        >
+        <div className={`min-h-0 flex-col ${active ? "flex" : "hidden sm:flex"}`}>
           {!active ? (
             <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted">
               Select a conversation to read and reply.
@@ -341,16 +296,33 @@ export default function InboxPage() {
                 >
                   Back
                 </button>
-                <span className="truncate">
-                  @{active.contact.username ?? "unknown"}
-                </span>
+                <span className="truncate">@{active.contact.username ?? "unknown"}</span>
               </div>
 
               <div ref={scrollRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
-                {threadLoading && messages.length === 0 ? (
+                {thread.page.nextCursor && (
+                  <button
+                    className="w-full rounded border border-border p-2 text-sm text-accent"
+                    disabled={thread.loadingMore}
+                    onClick={() => void thread.older()}
+                  >
+                    {thread.loadingMore ? "Loading…" : "Load older messages"}
+                  </button>
+                )}
+                {thread.page.partial && (
+                  <p className="text-xs text-muted">Meta returned partial message history.</p>
+                )}
+                {thread.error && (
+                  <p role="alert" className="text-xs text-error">
+                    {thread.error}
+                  </p>
+                )}
+                {thread.loading && messages.length === 0 ? (
                   <p className="text-sm text-muted">Loading…</p>
                 ) : messages.length === 0 ? (
-                  <p className="text-sm text-muted">No messages.</p>
+                  <p className="text-sm text-muted">
+                    {thread.page.nextCursor ? "No messages visible on this page." : "No messages."}
+                  </p>
                 ) : (
                   messages.map((m) => (
                     <div
@@ -379,9 +351,7 @@ export default function InboxPage() {
               </div>
 
               <div className="shrink-0 border-t border-border p-3">
-                {sendError && (
-                  <p className="mb-2 text-xs text-error">{sendError}</p>
-                )}
+                {sendError && <p className="mb-2 text-xs text-error">{sendError}</p>}
                 <div className="flex items-end gap-2">
                   <textarea
                     value={draft}

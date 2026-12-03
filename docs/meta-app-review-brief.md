@@ -4,6 +4,9 @@ This is the canonical submission packet for OpenReply. Do not reuse the old
 files under `/tmp`: they mixed production accounts, a forwarded Google Group,
 and claims that the application could not demonstrate.
 
+The [Instagram Human Agent review dossier](meta-app-review/human-agent.md) records
+the separate support feature, its current review status, and its test rehearsal.
+
 ## Current verified state (2026-08-31)
 
 - Parent Meta app: `Openreply`, ID `2480002912524211`, Business Portfolio

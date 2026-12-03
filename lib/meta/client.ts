@@ -24,8 +24,8 @@ export class TokenExpiredError extends MetaApiError {
 }
 
 export class RateLimitError extends MetaApiError {
-  constructor(message: string, fbTraceId?: string) {
-    super(368, undefined, fbTraceId, message);
+  constructor(message: string, fbTraceId?: string, code = 368) {
+    super(code, undefined, fbTraceId, message);
     this.name = "RateLimitError";
   }
 }
@@ -129,6 +129,15 @@ interface TokenResponse {
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
+  if (response.status === 429) {
+    // Proxies can return HTML or an empty body when throttling.
+    const body: GraphApiError | null = await response.json().catch(() => null);
+    throw new RateLimitError(
+      body?.error?.message ?? "Meta rate limit reached",
+      body?.error?.fbtrace_id,
+      body?.error?.code ?? 429,
+    );
+  }
   const data = await response.json();
 
   if (!response.ok || (data as GraphApiError).error) {
@@ -144,7 +153,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
       case 368:
       case 4:
       case 17:
-        throw new RateLimitError(message, traceId);
+        throw new RateLimitError(message, traceId, code);
       case 10:
       case 100:
       case 200:
@@ -521,50 +530,164 @@ export interface InstagramConversation {
   updated_time?: string;
   participants?: { data: InstagramParticipant[] };
   messages?: { data: InstagramMessage[] };
+  is_owner?: boolean;
 }
 
-/**
- * List the account's DM conversations, newest first, each with its participants
- * and a one-message preview. `igUserId` is the account's professional user_id
- * (the same id used to send messages and as webhook entry.id).
- */
-export async function getConversations(
+export interface InstagramInboxPage<T> {
+  data: T[];
+  nextCursor: string | null;
+  partial: boolean;
+}
+
+interface GraphInboxPage<T> {
+  data: T[];
+  paging?: { cursors?: { after?: string }; next?: string };
+}
+
+export class ConversationIdentityError extends Error {
+  constructor() {
+    super("Could not verify the conversation participants for this Instagram account.");
+    this.name = "ConversationIdentityError";
+  }
+}
+
+export function isInstagramScopedUserId(value: string) {
+  return /^\d{1,32}$/.test(value);
+}
+
+function graphObjectPath(id: string) {
+  if (!id || id === "." || id === "..") throw new Error("Invalid Graph object ID");
+  return encodeURIComponent(id);
+}
+
+function inboxPage<T>(
+  page: GraphInboxPage<T>,
+  after?: string | null,
+): InstagramInboxPage<T> {
+  const { data, paging } = page;
+  if (!Array.isArray(data)) throw new Error("Invalid conversation page from Meta");
+  if (!paging?.next) return { data, nextCursor: null, partial: false };
+
+  // Extract only a cursor. Never return or fetch the provider's absolute URL,
+  // which may carry an access token or point to a different Graph object.
+  const next = new URL(paging.next);
+  if (next.origin !== "https://graph.instagram.com") {
+    throw new Error("Unexpected Instagram paging host");
+  }
+  const cursor = paging.cursors?.after || next.searchParams.get("after");
+  if (!cursor) throw new Error("Missing Instagram paging cursor");
+  // An empty page can still advance. A repeated cursor means that Meta has
+  // not established exhaustion, even when it returned some rows.
+  return cursor === after
+    ? { data, nextCursor: null, partial: true }
+    : { data, nextCursor: cursor, partial: false };
+}
+
+async function readInbox<T>(url: URL, accessToken: string): Promise<T> {
+  const response = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+    cache: "no-store",
+  });
+  return handleResponse<T>(response);
+}
+
+export async function getConversationsPage(
   accessToken: string,
   igUserId: string,
-): Promise<InstagramConversation[]> {
-  const url = new URL(`${instagramGraphBase()}/${igUserId}/conversations`);
+  options: { userId?: string | null; after?: string | null } = {},
+): Promise<InstagramInboxPage<InstagramConversation>> {
+  const { userId, after } = options;
+  const url = new URL(`${instagramGraphBase()}/${graphObjectPath(igUserId)}/conversations`);
   url.searchParams.set("platform", "instagram");
-  url.searchParams.set(
-    "fields",
-    "participants,updated_time,messages.limit(1){message,from,created_time}",
-  );
+  const fields = "id,participants,updated_time,messages.limit(1){id,message,from,created_time}";
+  url.searchParams.set("fields", `${fields},is_owner`);
   url.searchParams.set("limit", "50");
-  url.searchParams.set("access_token", accessToken);
-
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{ data: InstagramConversation[] }>(
-    response,
-  );
-  return data.data ?? [];
+  if (after) url.searchParams.set("after", after);
+  if (userId != null) {
+    if (!isInstagramScopedUserId(userId) || userId === igUserId) {
+      throw new ConversationIdentityError();
+    }
+    url.searchParams.set("user_id", userId);
+  }
+  let raw: GraphInboxPage<InstagramConversation>;
+  try {
+    raw = await readInbox<GraphInboxPage<InstagramConversation>>(url, accessToken);
+  } catch (error) {
+    // Older Instagram Login versions can reject the optional routing field.
+    // Retry only that specific schema error; all access and quota errors stand.
+    if (!(error instanceof PermissionError) || !/nonexisting field.*is_owner/i.test(error.message)) {
+      throw error;
+    }
+    url.searchParams.set("fields", fields);
+    raw = await readInbox<GraphInboxPage<InstagramConversation>>(url, accessToken);
+  }
+  const page = inboxPage(raw, after);
+  if (userId != null) {
+    for (const conversation of page.data) {
+      const ids = new Set(conversation.participants?.data?.map(person => person.id));
+      if (!conversation.id || ids.size !== 2 || !ids.has(igUserId) || !ids.has(userId)) {
+        throw new ConversationIdentityError();
+      }
+    }
+  }
+  return page;
 }
 
-/**
- * The messages in a conversation, with content. Meta only returns full details
- * for the 20 most recent messages, newest first.
- */
-export async function getConversationMessages(
+/** Targeted lookup by IGSID; empty is distinct from an identity or Graph error. */
+export async function getConversationForUser(accessToken: string, igUserId: string, userId: string) {
+  const seen = new Set<string>();
+  let after: string | null = null;
+  let found: InstagramConversation | null = null;
+  do {
+    const page: InstagramInboxPage<InstagramConversation> = await getConversationsPage(
+      accessToken, igUserId, { userId, after },
+    );
+    for (const candidate of page.data) {
+      if (found && found.id !== candidate.id) throw new ConversationIdentityError();
+      found = candidate;
+    }
+    after = page.nextCursor;
+    if (page.partial || (after && (seen.has(after) || seen.size >= 4))) {
+      // A lookup for a single IGSID should only have one DM thread.
+      throw new ConversationIdentityError();
+    }
+    if (after) seen.add(after);
+  } while (after);
+  return found;
+}
+
+/** First-page compatibility for the existing bounded SAV backfill. */
+export async function getConversations(accessToken: string, igUserId: string) {
+  return (await getConversationsPage(accessToken, igUserId)).data;
+}
+
+const INBOX_MESSAGE_FIELDS = "id,created_time,from,to,message";
+
+/** Pages run newest-first. Meta may omit details for older Instagram messages. */
+export async function getConversationMessagesPage(
   accessToken: string,
   conversationId: string,
-): Promise<InstagramMessage[]> {
-  const url = new URL(`${instagramGraphBase()}/${conversationId}`);
-  url.searchParams.set("fields", "messages{id,created_time,from,to,message}");
-  url.searchParams.set("access_token", accessToken);
+  after?: string | null,
+): Promise<InstagramInboxPage<InstagramMessage>> {
+  const thread = `${instagramGraphBase()}/${graphObjectPath(conversationId)}`;
+  if (after) {
+    const url = new URL(`${thread}/messages`);
+    url.searchParams.set("fields", INBOX_MESSAGE_FIELDS);
+    url.searchParams.set("after", after);
+    return inboxPage(await readInbox<GraphInboxPage<InstagramMessage>>(url, accessToken), after);
+  }
 
-  const response = await fetch(url.toString());
-  const data = await handleResponse<{
-    messages?: { data: InstagramMessage[] };
-  }>(response);
-  return data.messages?.data ?? [];
+  const url = new URL(thread);
+  url.searchParams.set("fields", `messages{${INBOX_MESSAGE_FIELDS}}`);
+  const result = await readInbox<{ messages?: GraphInboxPage<InstagramMessage> }>(url, accessToken);
+  if (!result.messages) throw new Error("Meta did not return this conversation's messages");
+  return inboxPage(result.messages);
+}
+
+export async function getConversationMessages(accessToken: string, conversationId: string) {
+  return (await getConversationMessagesPage(accessToken, conversationId)).data;
 }
 
 export async function getUserInfo(accessToken: string): Promise<InstagramUser> {
