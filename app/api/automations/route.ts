@@ -1697,6 +1697,14 @@ async function updateCampaign(
   // the slot race must leave nothing behind, or a refused edit's copy would go
   // live next to the other editor's buttons.
   let updated;
+  // The draft check above is a read; repeat it in the write itself so a
+  // campaign a human activates meanwhile is never rewritten by a key (the
+  // update then matches no row and the whole transaction rolls back).
+  const apiKeyDraftGuard =
+    actor.kind === "api-key"
+      ? { isActive: false, lifecycle: "PLANNED", source: "MANUAL" }
+      : {};
+
   try {
     if (
       effectiveConfiguration.triggerType === "INBOUND_DM" &&
@@ -1716,7 +1724,7 @@ async function updateCampaign(
         await applyLinkSlots(tx);
         return {
           updated: await tx.automation.update({
-            where: { id: automationId },
+            where: { id: automationId, ...apiKeyDraftGuard },
             data: { ...automationData, ...lifecycleData },
           }),
           conflicts: [] as InboundKeywordConflicts,
@@ -1783,7 +1791,7 @@ async function updateCampaign(
         await applyLinkSlots(tx);
         return {
           updated: await tx.automation.update({
-            where: { id: automationId },
+            where: { id: automationId, ...apiKeyDraftGuard },
             data: { ...automationData, ...lifecycleData },
           }),
           catalogueConflict: null,
@@ -1811,12 +1819,23 @@ async function updateCampaign(
       updated = await prisma.$transaction(async (tx) => {
         await applyLinkSlots(tx);
         return tx.automation.update({
-          where: { id: automationId },
+          where: { id: automationId, ...apiKeyDraftGuard },
           data: { ...automationData, ...lifecycleData },
         });
       });
     }
   } catch (error) {
+    if (actor.kind === "api-key" && isMissingRecord(error)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "API_KEY_DRAFT_CHANGED",
+          error:
+            "This campaign stopped being a draft while it was being edited; nothing was changed.",
+        },
+        { status: 409 },
+      );
+    }
     if (!isUniqueViolation(error) && !isMissingRecord(error)) throw error;
     return NextResponse.json(
       {

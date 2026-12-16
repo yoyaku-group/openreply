@@ -40,9 +40,14 @@ path.
 - Keys expire (default 180 days, at most 366) and are revoked, never deleted.
 - At most 3 active keys per person and workspace (count and create run under
   a per-person advisory lock).
-- Rate limit: 60 requests per key per rolling minute (429). The request's
-  audit row is written before the count, so concurrent requests see each
-  other.
+- Rate limit: 60 requests per key per rolling minute (429). A key already
+  over the limit is answered without writing a row; otherwise the request's
+  audit row is written before a second count, so concurrent requests see
+  each other.
+- The draft check of a key PATCH is repeated in the update itself
+  (`isActive=false`, `PLANNED`, `MANUAL`): if a human activates the campaign
+  meanwhile, the key's edit matches no row, rolls back and answers 409
+  `API_KEY_DRAFT_CHANGED`.
 - Audit: every key request writes one `CampaignApiKeyAudit` row (key,
   workspace, method, path, campaign id, outcome, reason). A refused key
   (revoked, expired, role) is written `DENIED` directly, up to the

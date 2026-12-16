@@ -212,8 +212,18 @@ export async function resolveCampaignApiKey(
     );
   }
 
-  // Write this request's row first, then count: concurrent requests all see
-  // each other, so the limit can over-deny by a few but never under-count.
+  // Already over the limit: answer without writing, so a retry storm on 429
+  // can not grow the audit table (the rows of the last minute show it).
+  const before = await prisma.campaignApiKeyAudit.count({
+    where: { keyId: key.id, createdAt: { gt: windowStart } },
+  });
+  if (before >= RATE_LIMIT_MAX_REQUESTS) {
+    return { ok: false, status: 429, error: "Too many requests for this API key" };
+  }
+
+  // Then write this request's row and count again: concurrent requests all
+  // see each other, so the limit can over-deny by a few but never
+  // under-count, and writes stay bounded by the limit plus concurrency.
   const auditId = await recordCampaignApiKeyAudit({
     keyId: key.id,
     workspaceId: key.workspaceId,

@@ -69,6 +69,7 @@ import {
   resolveCampaignApiKey,
 } from "@/lib/campaign-api-keys";
 import { DELETE, GET, PATCH, POST } from "@/app/api/automations/route";
+import { Prisma } from "@/app/generated/prisma/client";
 import { GET as GET_ACCOUNTS } from "@/app/api/instagram/accounts/route";
 import {
   DELETE as REVOKE_KEY,
@@ -268,14 +269,32 @@ describe("campaign API key resolution", () => {
   });
 
   it("rate limits a key and audits the refusal", async () => {
-    // The request's own PENDING row is already counted.
-    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS + 1);
+    // Under the limit before the insert, over it once concurrent rows land:
+    // the request's own PENDING row is settled DENIED.
+    mockPrisma.campaignApiKeyAudit.count
+      .mockResolvedValueOnce(RATE_LIMIT_MAX_REQUESTS - 1)
+      .mockResolvedValueOnce(RATE_LIMIT_MAX_REQUESTS + 1);
     const result = await resolveCampaignApiKey(keyRequest("GET", "/api/automations"));
     expect(result).toMatchObject({ ok: false, status: 429 });
     expect(lastAudit()).toMatchObject({ outcome: "PENDING" });
     expect(settled()).toMatchObject({ id: "audit_1", outcome: "DENIED", reason: "rate-limited" });
 
+    // Already over the limit: answered without writing any row.
+    vi.clearAllMocks();
+    mockPrisma.campaignApiKey.findUnique.mockResolvedValue({ ...storedKey });
+    mockPrisma.workspaceMember.findUnique.mockResolvedValue({ role: "EDITOR" });
     mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS);
+    expect(
+      await resolveCampaignApiKey(keyRequest("GET", "/api/automations")),
+    ).toMatchObject({ ok: false, status: 429 });
+    expect(mockPrisma.campaignApiKeyAudit.create).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mockPrisma.campaignApiKey.findUnique.mockResolvedValue({ ...storedKey });
+    mockPrisma.workspaceMember.findUnique.mockResolvedValue({ role: "EDITOR" });
+    mockPrisma.campaignApiKeyAudit.create.mockResolvedValue({ id: "audit_2" });
+    mockPrisma.campaignApiKey.update.mockResolvedValue({});
+    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS - 1);
     expect(
       await resolveCampaignApiKey(keyRequest("GET", "/api/automations")),
     ).toMatchObject({ ok: true });
@@ -455,6 +474,27 @@ describe("automations route with an API key", () => {
     );
     expect(response.status).toBe(403);
     expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("writes the draft guard into the update and answers 409 if it lost a race", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...existingDraft });
+    mockPrisma.automation.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("No record", {
+        code: "P2025",
+        clientVersion: "test",
+      }),
+    );
+    const response = await PATCH(
+      keyRequest("PATCH", "/api/automations?id=automation_draft", { name: "Renamed" }),
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("API_KEY_DRAFT_CHANGED");
+    expect(mockPrisma.automation.update.mock.calls[0][0].where).toMatchObject({
+      id: "automation_draft",
+      isActive: false,
+      lifecycle: "PLANNED",
+      source: "MANUAL",
+    });
   });
 
   it("refuses to edit a paused campaign that already ran", async () => {
