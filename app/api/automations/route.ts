@@ -41,6 +41,11 @@ import {
   canManageCampaigns,
   getCurrentWorkspaceContext,
 } from "@/lib/workspace-access";
+import {
+  isCampaignApiKeyRequest,
+  recordCampaignApiKeyAudit,
+  resolveCampaignApiKey,
+} from "@/lib/campaign-api-keys";
 
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
@@ -401,14 +406,162 @@ async function postAccessibilityError(
   }
 }
 
-export async function GET(request: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
-  if (!workspaceId) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
-    );
+/**
+ * Who is calling: a browser session, or a campaign API key
+ * (docs/api-keys-campaigns.md). A request with an Authorization header is
+ * always a key request and never falls back to the session cookie.
+ */
+type CampaignActor =
+  | { kind: "session"; workspaceId: string }
+  | { kind: "api-key"; workspaceId: string; keyId: string };
+
+type ActorResolution = { actor: CampaignActor } | { response: NextResponse };
+
+async function resolveCampaignActor(
+  request: NextRequest,
+  denyMessage: string | null,
+): Promise<ActorResolution> {
+  if (isCampaignApiKeyRequest(request)) {
+    const resolved = await resolveCampaignApiKey(request);
+    if (!resolved.ok) {
+      return {
+        response: NextResponse.json(
+          { success: false, error: resolved.error },
+          { status: resolved.status },
+        ),
+      };
+    }
+    return {
+      actor: {
+        kind: "api-key",
+        workspaceId: resolved.context.workspaceId,
+        keyId: resolved.context.keyId,
+      },
+    };
   }
+
+  if (denyMessage === null) {
+    const workspaceId = await getCurrentWorkspaceId();
+    if (!workspaceId) {
+      return {
+        response: NextResponse.json(
+          { success: false, error: "Unauthorized" },
+          { status: 401 },
+        ),
+      };
+    }
+    return { actor: { kind: "session", workspaceId } };
+  }
+
+  const context = await getCurrentWorkspaceContext();
+  if (!context) {
+    return {
+      response: NextResponse.json(
+        { success: false, error: "Unauthorized" },
+        { status: 401 },
+      ),
+    };
+  }
+  if (!canManageCampaigns(context.role)) {
+    return {
+      response: NextResponse.json(
+        { success: false, error: denyMessage },
+        { status: 403 },
+      ),
+    };
+  }
+  return { actor: { kind: "session", workspaceId: context.workspaceId } };
+}
+
+function apiKeyForbidden(error: string): NextResponse {
+  return NextResponse.json(
+    { success: false, code: "API_KEY_FORBIDDEN", error },
+    { status: 403 },
+  );
+}
+
+/** One audit row per key request, written with the final response status. */
+async function auditActorResponse(
+  request: NextRequest,
+  actor: CampaignActor,
+  response: NextResponse,
+): Promise<NextResponse> {
+  if (actor.kind !== "api-key") return response;
+  let automationId = request.nextUrl.searchParams.get("id");
+  if (!automationId && request.method === "POST" && response.ok) {
+    const body = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as { data?: { id?: unknown } } | null;
+    automationId = typeof body?.data?.id === "string" ? body.data.id : null;
+  }
+  let reason: string | null = null;
+  if (!response.ok) {
+    const body = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as { code?: unknown; error?: unknown } | null;
+    const label =
+      typeof body?.code === "string"
+        ? body.code
+        : typeof body?.error === "string"
+          ? body.error
+          : "";
+    reason = `status:${response.status}${label ? ` ${label}` : ""}`.slice(0, 200);
+  }
+  await recordCampaignApiKeyAudit({
+    keyId: actor.keyId,
+    workspaceId: actor.workspaceId,
+    method: request.method,
+    path: request.nextUrl.pathname,
+    outcome: response.ok ? "ALLOWED" : "DENIED",
+    reason,
+    automationId,
+  });
+  return response;
+}
+
+export async function GET(request: NextRequest) {
+  const resolution = await resolveCampaignActor(request, null);
+  if ("response" in resolution) return resolution.response;
+  const response = await listCampaigns(request, resolution.actor.workspaceId);
+  return auditActorResponse(request, resolution.actor, response);
+}
+
+export async function POST(request: NextRequest) {
+  const resolution = await resolveCampaignActor(
+    request,
+    "Only editors, admins, and owners can create campaigns",
+  );
+  if ("response" in resolution) return resolution.response;
+  const response = await createCampaign(request, resolution.actor);
+  return auditActorResponse(request, resolution.actor, response);
+}
+
+export async function PATCH(request: NextRequest) {
+  const resolution = await resolveCampaignActor(
+    request,
+    "Only editors, admins, and owners can update campaigns",
+  );
+  if ("response" in resolution) return resolution.response;
+  const response = await updateCampaign(request, resolution.actor);
+  return auditActorResponse(request, resolution.actor, response);
+}
+
+export async function DELETE(request: NextRequest) {
+  const resolution = await resolveCampaignActor(
+    request,
+    "Only editors, admins, and owners can delete campaigns",
+  );
+  if ("response" in resolution) return resolution.response;
+  const response = await deleteCampaign(request, resolution.actor);
+  return auditActorResponse(request, resolution.actor, response);
+}
+
+async function listCampaigns(
+  request: NextRequest,
+  workspaceId: string,
+): Promise<NextResponse> {
   const instagramAccountId =
     request.nextUrl.searchParams.get("instagramAccountId");
   const accountFilter =
@@ -594,26 +747,11 @@ function capabilityBlockedResponse(error: InstagramCapabilityBlockedError) {
   );
 }
 
-export async function POST(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
-  if (!context) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
-    );
-  }
-
-  if (!canManageCampaigns(context.role)) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Only editors, admins, and owners can create campaigns",
-      },
-      { status: 403 },
-    );
-  }
-
-  const workspaceId = context.workspaceId;
+async function createCampaign(
+  request: NextRequest,
+  actor: CampaignActor,
+): Promise<NextResponse> {
+  const workspaceId = actor.workspaceId;
 
   const body = await request.json();
   const parsed = createAutomationSchema.safeParse(body);
@@ -627,6 +765,16 @@ export async function POST(request: NextRequest) {
       },
       { status: 400 },
     );
+  }
+
+  if (actor.kind === "api-key") {
+    if (parsed.data.publicReplyEnabled) {
+      return apiKeyForbidden(
+        "House style: an API key never enables a public reply under comments",
+      );
+    }
+    // A key only ever creates a draft: activation is a human dashboard click.
+    parsed.data.isActive = false;
   }
 
   const configurationIssues = validateAutomationConfiguration(parsed.data);
@@ -961,26 +1109,11 @@ export async function POST(request: NextRequest) {
   );
 }
 
-export async function PATCH(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
-  if (!context) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
-    );
-  }
-
-  if (!canManageCampaigns(context.role)) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Only editors, admins, and owners can update campaigns",
-      },
-      { status: 403 },
-    );
-  }
-
-  const workspaceId = context.workspaceId;
+async function updateCampaign(
+  request: NextRequest,
+  actor: CampaignActor,
+): Promise<NextResponse> {
+  const workspaceId = actor.workspaceId;
 
   const automationId = request.nextUrl.searchParams.get("id");
   if (!automationId) {
@@ -1026,6 +1159,24 @@ export async function PATCH(request: NextRequest) {
       { success: false, error: "Campaign not found" },
       { status: 404 },
     );
+  }
+
+  if (actor.kind === "api-key") {
+    if (existing.isActive) {
+      return apiKeyForbidden(
+        "An API key can not edit an active campaign; pause it in the dashboard first",
+      );
+    }
+    if (parsed.data.isActive === true) {
+      return apiKeyForbidden(
+        "Activating a campaign is a human action in the dashboard",
+      );
+    }
+    if (parsed.data.publicReplyEnabled === true) {
+      return apiKeyForbidden(
+        "House style: an API key never enables a public reply under comments",
+      );
+    }
   }
 
   // Keep a legacy stored value intact when the new strict input would reject
@@ -1667,26 +1818,17 @@ function isMissingRecord(error: unknown): boolean {
   );
 }
 
-export async function DELETE(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
-  if (!context) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
+async function deleteCampaign(
+  request: NextRequest,
+  actor: CampaignActor,
+): Promise<NextResponse> {
+  const workspaceId = actor.workspaceId;
+
+  if (actor.kind === "api-key") {
+    return apiKeyForbidden(
+      "Deleting a campaign is a human action in the dashboard",
     );
   }
-
-  if (!canManageCampaigns(context.role)) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Only editors, admins, and owners can delete campaigns",
-      },
-      { status: 403 },
-    );
-  }
-
-  const workspaceId = context.workspaceId;
 
   const automationId = request.nextUrl.searchParams.get("id");
   if (!automationId) {
