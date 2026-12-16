@@ -769,3 +769,44 @@ enum CopyGenerationState {
   DONE
   FAILED
 }
+
+/// Per-person API key for the campaign API (docs/api-keys-campaigns.md).
+/// Only the SHA-256 of the token is stored; the token is shown once at mint.
+/// A key can only create INACTIVE campaigns, edit inactive ones and read; it
+/// can never activate, edit an active campaign or delete. Keys are revoked,
+/// never deleted, so the audit trail stays attached. workspaceId/userId are
+/// plain columns on purpose: every request re-checks the membership row.
+model CampaignApiKey {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String
+  name        String
+  prefix      String
+  keyHash     String    @unique
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+
+  audits CampaignApiKeyAudit[]
+
+  @@index([workspaceId, userId])
+}
+
+/// One row per request made with a CampaignApiKey (allowed or denied).
+model CampaignApiKeyAudit {
+  id           String   @id @default(cuid())
+  keyId        String
+  workspaceId  String
+  method       String
+  path         String
+  automationId String?
+  outcome      String
+  reason       String?
+  createdAt    DateTime @default(now())
+
+  key CampaignApiKey @relation(fields: [keyId], references: [id], onDelete: Restrict)
+
+  @@index([keyId, createdAt])
+  @@index([workspaceId, createdAt])
+}
