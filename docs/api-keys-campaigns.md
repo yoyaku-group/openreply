@@ -16,7 +16,7 @@ the same house style (private DM yes, public reply never).
 | `GET /api/automations` | Allowed: campaigns of the key's workspace. |
 | `GET /api/instagram/accounts` | Allowed: account ids needed to create a campaign. |
 | `POST /api/automations` | Allowed. The campaign is **always created inactive** (`isActive=false`, `lifecycle=PLANNED`), whatever the body says. `publicReplyEnabled: true` is refused (403). |
-| `PATCH /api/automations?id=` | Allowed on an **inactive** campaign only. Activation (`isActive: true`), any edit of an active campaign and `publicReplyEnabled: true` are refused (403). |
+| `PATCH /api/automations?id=` | Allowed on **draft** campaigns only: inactive and `lifecycle` `PLANNED` (never activated) or `READY` (calendar, waiting for a human). Activation (`isActive: true`), editing an active, paused, needs-attention or archived campaign and `publicReplyEnabled: true` are refused (403). The audit row records the changed field names. |
 | `DELETE /api/automations?id=` | Refused (403). Deleting is a dashboard action. |
 | `/api/automations/import`, every other route | Not accepted: session only. |
 | `/api/campaign-keys` | Never with a key: keys are managed from a signed-in session. |
@@ -24,9 +24,11 @@ the same house style (private DM yes, public reply never).
 Activation stays one human click in the dashboard. A key never sends a DM by
 itself: an inactive campaign does nothing until someone activates it.
 
-A request that carries an `Authorization` header is a key request. It is never
-served through the browser session, even if a cookie is present, so a wrong
-key fails with 401 instead of falling back to someone's session.
+A request that carries a `Bearer` `Authorization` header is a key request. It
+is never served through the browser session, even if a cookie is present, so a
+wrong key fails with 401 instead of falling back to someone's session. Other
+schemes (for example Basic auth injected by a proxy gate) keep the session
+path.
 
 ## Security model
 
@@ -36,11 +38,20 @@ key fails with 401 instead of falling back to someone's session.
   `WorkspaceMember` row: a person demoted below EDITOR or removed from the
   workspace loses the key's use immediately.
 - Keys expire (default 180 days, at most 366) and are revoked, never deleted.
-- At most 3 active keys per person and workspace.
-- Rate limit: 60 requests per key per minute (429).
-- Audit: every key request, allowed or denied, writes one
-  `CampaignApiKeyAudit` row (key, workspace, method, path, campaign id,
-  outcome, reason).
+- At most 3 active keys per person and workspace (count and create run under
+  a per-person advisory lock).
+- Rate limit: 60 requests per key per rolling minute (429). The request's
+  audit row is written before the count, so concurrent requests see each
+  other.
+- Audit: every key request writes one `CampaignApiKeyAudit` row (key,
+  workspace, method, path, campaign id, outcome, reason). A refused key
+  (revoked, expired, role) is written `DENIED` directly. An authenticated
+  request is written `PENDING` before the handler runs and settled to
+  `ALLOWED` or `DENIED` with the final status; a handler that throws is
+  settled `DENIED status:500 exception`. If settling fails, the error is
+  logged (`[campaign-api-key] AUDIT SETTLE FAILED`), the response is kept so
+  an agent does not retry into a duplicate draft, and the row stays
+  `PENDING` for an operator to see.
 
 ## Kill switch
 

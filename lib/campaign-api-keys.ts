@@ -22,7 +22,12 @@ export const DEFAULT_KEY_TTL_DAYS = 180;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_MAX_REQUESTS = 60;
 
-export type AuditOutcome = "ALLOWED" | "DENIED";
+/**
+ * PENDING is written when the key is authenticated, before the handler runs,
+ * so in-flight requests count toward the rate limit and a request that
+ * crashes still leaves a row. The handler wrapper then settles it.
+ */
+export type AuditOutcome = "PENDING" | "ALLOWED" | "DENIED";
 
 export type CampaignApiKeyContext = {
   kind: "api-key";
@@ -30,6 +35,7 @@ export type CampaignApiKeyContext = {
   userId: string;
   workspaceId: string;
   role: WorkspaceRole;
+  auditId: string;
 };
 
 export type CampaignApiKeyResolution =
@@ -62,12 +68,13 @@ export function generateCampaignApiKey(): {
 }
 
 /**
- * A request that carries an Authorization header is an API-key request. It is
- * never served through the browser session, even when a cookie is present,
- * so a bad key can not silently fall back to someone's session.
+ * A request that carries a Bearer Authorization header is an API-key
+ * request. It is never served through the browser session, even when a
+ * cookie is present, so a bad key can not silently fall back to someone's
+ * session. Other schemes (Basic from a proxy gate) keep the session path.
  */
 export function isCampaignApiKeyRequest(request: Request): boolean {
-  return request.headers.has("authorization");
+  return /^Bearer\s/i.test(request.headers.get("authorization")?.trim() ?? "");
 }
 
 function readBearerToken(request: Request): string | null {
@@ -86,18 +93,51 @@ export async function recordCampaignApiKeyAudit(entry: {
   outcome: AuditOutcome;
   reason?: string | null;
   automationId?: string | null;
-}): Promise<void> {
-  await prisma.campaignApiKeyAudit.create({
+}): Promise<string> {
+  const row = await prisma.campaignApiKeyAudit.create({
     data: {
       keyId: entry.keyId,
       workspaceId: entry.workspaceId,
       method: entry.method,
       path: entry.path,
       outcome: entry.outcome,
-      reason: entry.reason ?? null,
+      reason: entry.reason ? entry.reason.slice(0, 300) : null,
       automationId: entry.automationId ?? null,
     },
+    select: { id: true },
   });
+  return row.id;
+}
+
+/**
+ * Settle the PENDING row of an authenticated key request. Best effort on
+ * purpose: the mutation has already happened, and a 500 here would make an
+ * agent retry and create a duplicate draft. A failure is logged loudly and
+ * the row stays PENDING, which an operator can see.
+ */
+export async function settleCampaignApiKeyAudit(
+  auditId: string,
+  result: {
+    outcome: "ALLOWED" | "DENIED";
+    reason?: string | null;
+    automationId?: string | null;
+  },
+): Promise<void> {
+  try {
+    await prisma.campaignApiKeyAudit.update({
+      where: { id: auditId },
+      data: {
+        outcome: result.outcome,
+        reason: result.reason ? result.reason.slice(0, 300) : null,
+        automationId: result.automationId ?? null,
+      },
+    });
+  } catch (error) {
+    console.error(
+      `[campaign-api-key] AUDIT SETTLE FAILED auditId=${auditId} outcome=${result.outcome}`,
+      error,
+    );
+  }
 }
 
 /**
@@ -163,14 +203,27 @@ export async function resolveCampaignApiKey(
     );
   }
 
+  // Write this request's row first, then count: concurrent requests all see
+  // each other, so the limit can over-deny by a few but never under-count.
+  const auditId = await recordCampaignApiKeyAudit({
+    keyId: key.id,
+    workspaceId: key.workspaceId,
+    method,
+    path,
+    outcome: "PENDING",
+  });
   const recent = await prisma.campaignApiKeyAudit.count({
     where: {
       keyId: key.id,
       createdAt: { gt: new Date(now.getTime() - RATE_LIMIT_WINDOW_MS) },
     },
   });
-  if (recent >= RATE_LIMIT_MAX_REQUESTS) {
-    return deny(429, "Too many requests for this API key", "rate-limited");
+  if (recent > RATE_LIMIT_MAX_REQUESTS) {
+    await settleCampaignApiKeyAudit(auditId, {
+      outcome: "DENIED",
+      reason: "rate-limited",
+    });
+    return { ok: false, status: 429, error: "Too many requests for this API key" };
   }
 
   await prisma.campaignApiKey.update({
@@ -186,6 +239,7 @@ export async function resolveCampaignApiKey(
       userId: key.userId,
       workspaceId: key.workspaceId,
       role: member.role,
+      auditId,
     },
   };
 }
@@ -249,38 +303,42 @@ export async function mintCampaignApiKey(input: {
   }
 
   const now = input.now ?? new Date();
-  const active = await prisma.campaignApiKey.count({
-    where: {
-      workspaceId: input.workspaceId,
-      userId: input.userId,
-      revokedAt: null,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-    },
-  });
-  if (active >= MAX_ACTIVE_KEYS_PER_USER) {
-    throw new CampaignApiKeyMintError(
-      `At most ${MAX_ACTIVE_KEYS_PER_USER} active keys per person; revoke one first`,
-      409,
-    );
-  }
-
   const generated = generateCampaignApiKey();
-  const key = await prisma.campaignApiKey.create({
-    data: {
-      workspaceId: input.workspaceId,
-      userId: input.userId,
-      name,
-      prefix: generated.prefix,
-      keyHash: generated.keyHash,
-      expiresAt: new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000),
-    },
-    select: {
-      id: true,
-      name: true,
-      prefix: true,
-      createdAt: true,
-      expiresAt: true,
-    },
+  // Count and create under one per-person advisory lock, so two concurrent
+  // mints (double click, script run twice) can not both pass the cap.
+  const key = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`campaign-api-key:${input.workspaceId}:${input.userId}`}))`;
+    const active = await tx.campaignApiKey.count({
+      where: {
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+    });
+    if (active >= MAX_ACTIVE_KEYS_PER_USER) {
+      throw new CampaignApiKeyMintError(
+        `At most ${MAX_ACTIVE_KEYS_PER_USER} active keys per person; revoke one first`,
+        409,
+      );
+    }
+    return tx.campaignApiKey.create({
+      data: {
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        name,
+        prefix: generated.prefix,
+        keyHash: generated.keyHash,
+        expiresAt: new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000),
+      },
+      select: {
+        id: true,
+        name: true,
+        prefix: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+    });
   });
 
   return { token: generated.token, key };

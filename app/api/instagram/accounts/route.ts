@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import {
   isCampaignApiKeyRequest,
-  recordCampaignApiKeyAudit,
   resolveCampaignApiKey,
+  settleCampaignApiKeyAudit,
 } from "@/lib/campaign-api-keys";
 import { prisma } from "@/lib/db/client";
 
@@ -28,11 +28,7 @@ export async function GET(request: NextRequest) {
       );
     }
     workspaceId = resolved.context.workspaceId;
-    await recordCampaignApiKeyAudit({
-      keyId: resolved.context.keyId,
-      workspaceId,
-      method: request.method,
-      path: request.nextUrl.pathname,
+    await settleCampaignApiKeyAudit(resolved.context.auditId, {
       outcome: "ALLOWED",
     });
   } else {

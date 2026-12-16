@@ -43,8 +43,8 @@ import {
 } from "@/lib/workspace-access";
 import {
   isCampaignApiKeyRequest,
-  recordCampaignApiKeyAudit,
   resolveCampaignApiKey,
+  settleCampaignApiKeyAudit,
 } from "@/lib/campaign-api-keys";
 
 // This list is read-your-writes (created/imported campaigns must show up
@@ -413,7 +413,7 @@ async function postAccessibilityError(
  */
 type CampaignActor =
   | { kind: "session"; workspaceId: string }
-  | { kind: "api-key"; workspaceId: string; keyId: string };
+  | { kind: "api-key"; workspaceId: string; keyId: string; auditId: string };
 
 type ActorResolution = { actor: CampaignActor } | { response: NextResponse };
 
@@ -436,6 +436,7 @@ async function resolveCampaignActor(
         kind: "api-key",
         workspaceId: resolved.context.workspaceId,
         keyId: resolved.context.keyId,
+        auditId: resolved.context.auditId,
       },
     };
   }
@@ -473,6 +474,8 @@ async function resolveCampaignActor(
   return { actor: { kind: "session", workspaceId: context.workspaceId } };
 }
 
+const API_KEY_EDITABLE_LIFECYCLES = new Set(["PLANNED", "READY"]);
+
 function apiKeyForbidden(error: string): NextResponse {
   return NextResponse.json(
     { success: false, code: "API_KEY_FORBIDDEN", error },
@@ -480,13 +483,42 @@ function apiKeyForbidden(error: string): NextResponse {
   );
 }
 
-/** One audit row per key request, written with the final response status. */
-async function auditActorResponse(
+/**
+ * Run a handler and settle the key request's audit row with the final
+ * status: the changed field names for an allowed PATCH, the campaign id for
+ * a create, the error code for a refusal. A handler that throws is recorded
+ * as DENIED before the error propagates.
+ */
+async function runAudited(
   request: NextRequest,
   actor: CampaignActor,
-  response: NextResponse,
+  handler: () => Promise<NextResponse>,
 ): Promise<NextResponse> {
-  if (actor.kind !== "api-key") return response;
+  if (actor.kind !== "api-key") return handler();
+
+  let fields: string | null = null;
+  if (request.method === "PATCH") {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null;
+    if (body && typeof body === "object") {
+      fields = `fields:${Object.keys(body).sort().join(",")}`;
+    }
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handler();
+  } catch (error) {
+    await settleCampaignApiKeyAudit(actor.auditId, {
+      outcome: "DENIED",
+      reason: "status:500 exception",
+      automationId: request.nextUrl.searchParams.get("id"),
+    });
+    throw error;
+  }
+
   let automationId = request.nextUrl.searchParams.get("id");
   if (!automationId && request.method === "POST" && response.ok) {
     const body = (await response
@@ -495,7 +527,7 @@ async function auditActorResponse(
       .catch(() => null)) as { data?: { id?: unknown } } | null;
     automationId = typeof body?.data?.id === "string" ? body.data.id : null;
   }
-  let reason: string | null = null;
+  let reason: string | null = response.ok ? fields : null;
   if (!response.ok) {
     const body = (await response
       .clone()
@@ -507,13 +539,9 @@ async function auditActorResponse(
         : typeof body?.error === "string"
           ? body.error
           : "";
-    reason = `status:${response.status}${label ? ` ${label}` : ""}`.slice(0, 200);
+    reason = `status:${response.status}${label ? ` ${label}` : ""}`;
   }
-  await recordCampaignApiKeyAudit({
-    keyId: actor.keyId,
-    workspaceId: actor.workspaceId,
-    method: request.method,
-    path: request.nextUrl.pathname,
+  await settleCampaignApiKeyAudit(actor.auditId, {
     outcome: response.ok ? "ALLOWED" : "DENIED",
     reason,
     automationId,
@@ -524,8 +552,10 @@ async function auditActorResponse(
 export async function GET(request: NextRequest) {
   const resolution = await resolveCampaignActor(request, null);
   if ("response" in resolution) return resolution.response;
-  const response = await listCampaigns(request, resolution.actor.workspaceId);
-  return auditActorResponse(request, resolution.actor, response);
+  const { actor } = resolution;
+  return runAudited(request, actor, () =>
+    listCampaigns(request, actor.workspaceId),
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -534,8 +564,8 @@ export async function POST(request: NextRequest) {
     "Only editors, admins, and owners can create campaigns",
   );
   if ("response" in resolution) return resolution.response;
-  const response = await createCampaign(request, resolution.actor);
-  return auditActorResponse(request, resolution.actor, response);
+  const { actor } = resolution;
+  return runAudited(request, actor, () => createCampaign(request, actor));
 }
 
 export async function PATCH(request: NextRequest) {
@@ -544,8 +574,8 @@ export async function PATCH(request: NextRequest) {
     "Only editors, admins, and owners can update campaigns",
   );
   if ("response" in resolution) return resolution.response;
-  const response = await updateCampaign(request, resolution.actor);
-  return auditActorResponse(request, resolution.actor, response);
+  const { actor } = resolution;
+  return runAudited(request, actor, () => updateCampaign(request, actor));
 }
 
 export async function DELETE(request: NextRequest) {
@@ -554,8 +584,8 @@ export async function DELETE(request: NextRequest) {
     "Only editors, admins, and owners can delete campaigns",
   );
   if ("response" in resolution) return resolution.response;
-  const response = await deleteCampaign(request, resolution.actor);
-  return auditActorResponse(request, resolution.actor, response);
+  const { actor } = resolution;
+  return runAudited(request, actor, () => deleteCampaign(request, actor));
 }
 
 async function listCampaigns(
@@ -1162,9 +1192,15 @@ async function updateCampaign(
   }
 
   if (actor.kind === "api-key") {
-    if (existing.isActive) {
+    // Drafts only: PLANNED (never activated) or READY (calendar, waiting for
+    // a human). Paused, needs-attention and archived campaigns stay with
+    // the dashboard, so a key can not rewrite something that already ran.
+    if (
+      existing.isActive ||
+      !API_KEY_EDITABLE_LIFECYCLES.has(existing.lifecycle)
+    ) {
       return apiKeyForbidden(
-        "An API key can not edit an active campaign; pause it in the dashboard first",
+        "An API key can only edit draft campaigns (PLANNED or READY); edit this one in the dashboard",
       );
     }
     if (parsed.data.isActive === true) {

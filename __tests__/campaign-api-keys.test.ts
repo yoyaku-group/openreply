@@ -31,7 +31,7 @@ const { mockPrisma, mockGetContext, mockGetWorkspaceId } = vi.hoisted(() => ({
       create: vi.fn(),
       update: vi.fn(),
     },
-    campaignApiKeyAudit: { create: vi.fn(), count: vi.fn() },
+    campaignApiKeyAudit: { create: vi.fn(), count: vi.fn(), update: vi.fn() },
     dmLog: { groupBy: vi.fn() },
     linkClick: { groupBy: vi.fn() },
   },
@@ -142,9 +142,17 @@ const existingDraft = {
   trackedLinks: [],
 };
 
+/** Last audit row written (PENDING at authentication, or a direct DENIED). */
 function lastAudit() {
   const calls = mockPrisma.campaignApiKeyAudit.create.mock.calls;
   return calls[calls.length - 1]?.[0]?.data;
+}
+
+/** How the handler settled the request's PENDING row. */
+function settled() {
+  const calls = mockPrisma.campaignApiKeyAudit.update.mock.calls;
+  const last = calls[calls.length - 1]?.[0];
+  return last ? { id: last.where.id, ...last.data } : undefined;
 }
 
 beforeEach(() => {
@@ -157,7 +165,8 @@ beforeEach(() => {
     where.keyHash === storedKey.keyHash ? { ...storedKey } : null,
   );
   mockPrisma.campaignApiKey.update.mockResolvedValue({});
-  mockPrisma.campaignApiKeyAudit.create.mockResolvedValue({});
+  mockPrisma.campaignApiKeyAudit.create.mockResolvedValue({ id: "audit_1" });
+  mockPrisma.campaignApiKeyAudit.update.mockResolvedValue({});
   mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(0);
   mockPrisma.workspaceMember.findUnique.mockResolvedValue({ role: "EDITOR" });
   mockPrisma.workspace.findUnique.mockResolvedValue({ id: "workspace_1" });
@@ -248,17 +257,35 @@ describe("campaign API key resolution", () => {
   });
 
   it("rate limits a key and audits the refusal", async () => {
-    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS);
+    // The request's own PENDING row is already counted.
+    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS + 1);
     const result = await resolveCampaignApiKey(keyRequest("GET", "/api/automations"));
     expect(result).toMatchObject({ ok: false, status: 429 });
-    expect(lastAudit()).toMatchObject({ reason: "rate-limited" });
+    expect(lastAudit()).toMatchObject({ outcome: "PENDING" });
+    expect(settled()).toMatchObject({ id: "audit_1", outcome: "DENIED", reason: "rate-limited" });
+
+    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS);
+    expect(
+      await resolveCampaignApiKey(keyRequest("GET", "/api/automations")),
+    ).toMatchObject({ ok: true });
   });
 
   it("accepts a valid key and stamps lastUsedAt", async () => {
     const result = await resolveCampaignApiKey(keyRequest("GET", "/api/automations"));
     expect(result).toMatchObject({
       ok: true,
-      context: { keyId: "key_1", workspaceId: "workspace_1", userId: "user_comm" },
+      context: {
+        keyId: "key_1",
+        workspaceId: "workspace_1",
+        userId: "user_comm",
+        auditId: "audit_1",
+      },
+    });
+    expect(lastAudit()).toMatchObject({
+      keyId: "key_1",
+      method: "GET",
+      path: "/api/automations",
+      outcome: "PENDING",
     });
     expect(mockPrisma.campaignApiKey.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "key_1" } }),
@@ -323,6 +350,10 @@ describe("automations route with an API key", () => {
       keyId: "key_1",
       method: "POST",
       path: "/api/automations",
+      outcome: "PENDING",
+    });
+    expect(settled()).toMatchObject({
+      id: "audit_1",
       outcome: "ALLOWED",
       automationId: "automation_new",
     });
@@ -337,8 +368,8 @@ describe("automations route with an API key", () => {
     );
     expect(response.status).toBe(403);
     expect(mockPrisma.automation.create).not.toHaveBeenCalled();
-    expect(lastAudit()).toMatchObject({ outcome: "DENIED" });
-    expect(lastAudit().reason).toContain("API_KEY_FORBIDDEN");
+    expect(settled()).toMatchObject({ outcome: "DENIED" });
+    expect(settled()?.reason).toContain("API_KEY_FORBIDDEN");
   });
 
   it("never falls back to the session when the key is bad", async () => {
@@ -363,7 +394,7 @@ describe("automations route with an API key", () => {
     );
     expect(response.status).toBe(403);
     expect(mockPrisma.automation.update).not.toHaveBeenCalled();
-    expect(lastAudit()).toMatchObject({
+    expect(settled()).toMatchObject({
       outcome: "DENIED",
       automationId: "automation_draft",
     });
@@ -388,7 +419,8 @@ describe("automations route with an API key", () => {
     );
     expect(response.status).toBe(403);
     expect(mockPrisma.automation.delete).not.toHaveBeenCalled();
-    expect(lastAudit()).toMatchObject({ method: "DELETE", outcome: "DENIED" });
+    expect(lastAudit()).toMatchObject({ method: "DELETE", outcome: "PENDING" });
+    expect(settled()).toMatchObject({ outcome: "DENIED" });
   });
 
   it("lists campaigns of the key workspace and audits the read", async () => {
@@ -398,16 +430,82 @@ describe("automations route with an API key", () => {
       workspaceId: "workspace_1",
     });
     expect(mockGetWorkspaceId).not.toHaveBeenCalled();
-    expect(lastAudit()).toMatchObject({ method: "GET", outcome: "ALLOWED" });
+    expect(settled()).toMatchObject({ outcome: "ALLOWED" });
+  });
+
+  it("refuses to edit a paused campaign that already ran", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...existingDraft,
+      isActive: false,
+      lifecycle: "PAUSED",
+    });
+    const response = await PATCH(
+      keyRequest("PATCH", "/api/automations?id=automation_draft", { dmMessage: "Changed" }),
+    );
+    expect(response.status).toBe(403);
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("records the changed field names when a draft is edited", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...existingDraft });
+    mockPrisma.automation.update.mockImplementation(async ({ data }) => ({
+      ...existingDraft,
+      ...data,
+    }));
+    const response = await PATCH(
+      keyRequest("PATCH", "/api/automations?id=automation_draft", {
+        name: "Renamed",
+        dmMessage: "New copy.",
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(settled()).toMatchObject({
+      outcome: "ALLOWED",
+      automationId: "automation_draft",
+      reason: "fields:dmMessage,name",
+    });
+  });
+
+  it("keeps the session path for a non-Bearer Authorization header", async () => {
+    mockGetWorkspaceId.mockResolvedValue("workspace_1");
+    const response = await GET(
+      new NextRequest("http://localhost/api/automations", {
+        headers: { Authorization: "Basic dXNlcjpwYXNz" },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(mockGetWorkspaceId).toHaveBeenCalled();
+    expect(mockPrisma.campaignApiKey.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("does not fail a created draft when the audit settle fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockPrisma.campaignApiKeyAudit.update.mockRejectedValue(new Error("db down"));
+    const response = await POST(keyRequest("POST", "/api/automations", draftCampaign));
+    expect(response.status).toBe(201);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining("AUDIT SETTLE FAILED"),
+      expect.any(Error),
+    );
+    errorSpy.mockRestore();
+  });
+
+  it("settles the audit as denied when the handler throws", async () => {
+    mockPrisma.automation.findFirst.mockRejectedValue(new Error("boom"));
+    await expect(
+      PATCH(keyRequest("PATCH", "/api/automations?id=automation_draft", { name: "x" })),
+    ).rejects.toThrow("boom");
+    expect(settled()).toMatchObject({
+      outcome: "DENIED",
+      reason: "status:500 exception",
+    });
   });
 
   it("lets a key read the Instagram account list", async () => {
     const response = await GET_ACCOUNTS(keyRequest("GET", "/api/instagram/accounts"));
     expect(response.status).toBe(200);
-    expect(lastAudit()).toMatchObject({
-      path: "/api/instagram/accounts",
-      outcome: "ALLOWED",
-    });
+    expect(lastAudit()).toMatchObject({ path: "/api/instagram/accounts" });
+    expect(settled()).toMatchObject({ outcome: "ALLOWED" });
   });
 });
 
