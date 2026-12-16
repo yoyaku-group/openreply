@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
   // A campaign API key may read the account list (it needs the
   // instagramAccountId to create a campaign); see docs/api-keys-campaigns.md.
   let workspaceId: string | null;
+  let auditId: string | null = null;
   if (isCampaignApiKeyRequest(request)) {
     const resolved = await resolveCampaignApiKey(request);
     if (!resolved.ok) {
@@ -28,9 +29,7 @@ export async function GET(request: NextRequest) {
       );
     }
     workspaceId = resolved.context.workspaceId;
-    await settleCampaignApiKeyAudit(resolved.context.auditId, {
-      outcome: "ALLOWED",
-    });
+    auditId = resolved.context.auditId;
   } else {
     workspaceId = await getCurrentWorkspaceId();
   }
@@ -41,11 +40,25 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const instagramAccounts = await prisma.instagramAccount.findMany({
-    where: { workspaceId },
-    orderBy: { connectedAt: "desc" },
-    select: { id: true, username: true, instagramId: true, name: true },
-  });
+  let instagramAccounts;
+  try {
+    instagramAccounts = await prisma.instagramAccount.findMany({
+      where: { workspaceId },
+      orderBy: { connectedAt: "desc" },
+      select: { id: true, username: true, instagramId: true, name: true },
+    });
+  } catch (error) {
+    if (auditId) {
+      await settleCampaignApiKeyAudit(auditId, {
+        outcome: "DENIED",
+        reason: "status:500 exception",
+      });
+    }
+    throw error;
+  }
+  if (auditId) {
+    await settleCampaignApiKeyAudit(auditId, { outcome: "ALLOWED" });
+  }
 
   return NextResponse.json({
     success: true,

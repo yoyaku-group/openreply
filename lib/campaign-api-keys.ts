@@ -166,19 +166,28 @@ export async function resolveCampaignApiKey(
 
   const method = request.method;
   const path = new URL(request.url).pathname;
+  const windowStart = new Date(now.getTime() - RATE_LIMIT_WINDOW_MS);
   const deny = async (
     status: 401 | 403 | 429,
     error: string,
     reason: string,
   ): Promise<CampaignApiKeyResolution> => {
-    await recordCampaignApiKeyAudit({
-      keyId: key.id,
-      workspaceId: key.workspaceId,
-      method,
-      path,
-      outcome: "DENIED",
-      reason,
+    // A revoked or demoted key stuck in a retry loop must not grow the audit
+    // table without bound: past the per-minute limit, refusals are answered
+    // but no longer recorded (the earlier rows already show the loop).
+    const recent = await prisma.campaignApiKeyAudit.count({
+      where: { keyId: key.id, createdAt: { gt: windowStart } },
     });
+    if (recent < RATE_LIMIT_MAX_REQUESTS) {
+      await recordCampaignApiKeyAudit({
+        keyId: key.id,
+        workspaceId: key.workspaceId,
+        method,
+        path,
+        outcome: "DENIED",
+        reason,
+      });
+    }
     return { ok: false, status, error };
   };
 
@@ -213,10 +222,7 @@ export async function resolveCampaignApiKey(
     outcome: "PENDING",
   });
   const recent = await prisma.campaignApiKeyAudit.count({
-    where: {
-      keyId: key.id,
-      createdAt: { gt: new Date(now.getTime() - RATE_LIMIT_WINDOW_MS) },
-    },
+    where: { keyId: key.id, createdAt: { gt: windowStart } },
   });
   if (recent > RATE_LIMIT_MAX_REQUESTS) {
     await settleCampaignApiKeyAudit(auditId, {

@@ -474,8 +474,6 @@ async function resolveCampaignActor(
   return { actor: { kind: "session", workspaceId: context.workspaceId } };
 }
 
-const API_KEY_EDITABLE_LIFECYCLES = new Set(["PLANNED", "READY"]);
-
 function apiKeyForbidden(error: string): NextResponse {
   return NextResponse.json(
     { success: false, code: "API_KEY_FORBIDDEN", error },
@@ -1192,15 +1190,17 @@ async function updateCampaign(
   }
 
   if (actor.kind === "api-key") {
-    // Drafts only: PLANNED (never activated) or READY (calendar, waiting for
-    // a human). Paused, needs-attention and archived campaigns stay with
-    // the dashboard, so a key can not rewrite something that already ran.
+    // Manual drafts only: never activated (PLANNED) and not owned by a sync.
+    // Paused, needs-attention and archived campaigns already ran; CALENDAR
+    // rows can be auto-activated by the calendar cron, so a key editing them
+    // would ship copy no human reviewed. Those stay with the dashboard.
     if (
       existing.isActive ||
-      !API_KEY_EDITABLE_LIFECYCLES.has(existing.lifecycle)
+      existing.lifecycle !== "PLANNED" ||
+      existing.source !== "MANUAL"
     ) {
       return apiKeyForbidden(
-        "An API key can only edit draft campaigns (PLANNED or READY); edit this one in the dashboard",
+        "An API key can only edit manual draft campaigns (PLANNED); edit this one in the dashboard",
       );
     }
     if (parsed.data.isActive === true) {

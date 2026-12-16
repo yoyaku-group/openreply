@@ -256,6 +256,17 @@ describe("campaign API key resolution", () => {
     expect(lastAudit()).toMatchObject({ reason: "not-a-member" });
   });
 
+  it("stops recording refusals of a looping revoked key", async () => {
+    mockPrisma.campaignApiKey.findUnique.mockResolvedValue({
+      ...storedKey,
+      revokedAt: new Date("2026-12-16T11:00:00Z"),
+    });
+    mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS);
+    const result = await resolveCampaignApiKey(keyRequest("GET", "/api/automations"));
+    expect(result).toMatchObject({ ok: false, status: 401 });
+    expect(mockPrisma.campaignApiKeyAudit.create).not.toHaveBeenCalled();
+  });
+
   it("rate limits a key and audits the refusal", async () => {
     // The request's own PENDING row is already counted.
     mockPrisma.campaignApiKeyAudit.count.mockResolvedValue(RATE_LIMIT_MAX_REQUESTS + 1);
@@ -431,6 +442,19 @@ describe("automations route with an API key", () => {
     });
     expect(mockGetWorkspaceId).not.toHaveBeenCalled();
     expect(settled()).toMatchObject({ outcome: "ALLOWED" });
+  });
+
+  it("refuses to edit a calendar draft the cron could auto-activate", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...existingDraft,
+      source: "CALENDAR",
+      lifecycle: "READY",
+    });
+    const response = await PATCH(
+      keyRequest("PATCH", "/api/automations?id=automation_draft", { dmMessage: "Changed" }),
+    );
+    expect(response.status).toBe(403);
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
   });
 
   it("refuses to edit a paused campaign that already ran", async () => {

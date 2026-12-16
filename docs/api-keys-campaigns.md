@@ -16,7 +16,7 @@ the same house style (private DM yes, public reply never).
 | `GET /api/automations` | Allowed: campaigns of the key's workspace. |
 | `GET /api/instagram/accounts` | Allowed: account ids needed to create a campaign. |
 | `POST /api/automations` | Allowed. The campaign is **always created inactive** (`isActive=false`, `lifecycle=PLANNED`), whatever the body says. `publicReplyEnabled: true` is refused (403). |
-| `PATCH /api/automations?id=` | Allowed on **draft** campaigns only: inactive and `lifecycle` `PLANNED` (never activated) or `READY` (calendar, waiting for a human). Activation (`isActive: true`), editing an active, paused, needs-attention or archived campaign and `publicReplyEnabled: true` are refused (403). The audit row records the changed field names. |
+| `PATCH /api/automations?id=` | Allowed on **manual drafts** only: `source` `MANUAL`, inactive, `lifecycle` `PLANNED` (never activated). Activation (`isActive: true`), editing an active, paused, needs-attention or archived campaign, any CALENDAR or release-sync row (a cron may activate those) and `publicReplyEnabled: true` are refused (403). The audit row records the changed field names. |
 | `DELETE /api/automations?id=` | Refused (403). Deleting is a dashboard action. |
 | `/api/automations/import`, every other route | Not accepted: session only. |
 | `/api/campaign-keys` | Never with a key: keys are managed from a signed-in session. |
@@ -45,7 +45,9 @@ path.
   other.
 - Audit: every key request writes one `CampaignApiKeyAudit` row (key,
   workspace, method, path, campaign id, outcome, reason). A refused key
-  (revoked, expired, role) is written `DENIED` directly. An authenticated
+  (revoked, expired, role) is written `DENIED` directly, up to the
+  per-minute limit: a refused key looping past it is still answered but no
+  longer recorded, so it can not grow the table without bound. An authenticated
   request is written `PENDING` before the handler runs and settled to
   `ALLOWED` or `DENIED` with the final status; a handler that throws is
   settled `DENIED status:500 exception`. If settling fails, the error is
